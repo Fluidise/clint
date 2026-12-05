@@ -487,20 +487,25 @@ fn strip_comments_leading_blanks_scissors_and_original_spans() {
     ))
     .unwrap();
 
-    // Leading comments and exposed leading blank lines (LF and CRLF) are dropped.
+    // Leading comments and leading blank lines (LF and CRLF) are dropped (matching git stripspace).
     for msg in [
         "# leading\nfeat(cli): a\n",
         "# leading\n\n# second\n\nfeat(cli): a\n",
         "# leading\r\n\r\nfeat(cli): a\r\n",
+        "\n# comment\n\nfeat(cli): a\n",
+        "\n\nfeat(cli): a\n",
     ] {
         assert_eq!(check_message(msg, &p).status, Status::Valid, "{msg:?}");
     }
 
-    // Leading blank line without a leading '#' comment remains invalid at [0..0).
-    let r = check_message("\nfeat(cli): a", &p);
-    assert_eq!(r.status, Status::Invalid);
-    assert_eq!(r.diagnostics[0].code, "commit.header.invalid");
-    assert_eq!(r.diagnostics[0].span, Some(Span { start: 0, end: 0 }));
+    // Without strip-comments, leading blank lines remain invalid at [0..0).
+    let strict = policy();
+    for msg in ["\n# comment\n\nfeat(cli): a\n", "\n\nfeat(cli): a\n"] {
+        let r = check_message(msg, &strict);
+        assert_eq!(r.status, Status::Invalid, "{msg:?}");
+        assert_eq!(r.diagnostics[0].code, "commit.header.invalid");
+        assert_eq!(r.diagnostics[0].span, Some(Span { start: 0, end: 0 }));
+    }
 
     // Title diagnostics keep exact original byte offsets after leading comments.
     let bad_title = "# é\n\nFIX(api): too long title\n";
@@ -543,7 +548,6 @@ fn strip_comments_leading_blanks_scissors_and_original_spans() {
         "# only comment\n",
         "# c1\n\n# c2\n\n",
         "# ------------------------ >8 ------------------------\nfeat(cli): a\n",
-        "#\t---- >8 ----  \t\nfeat(cli): a\n",
     ] {
         let r = check_message(empty, &p);
         assert_eq!(r.status, Status::Invalid, "{empty:?}");
@@ -552,11 +556,13 @@ fn strip_comments_leading_blanks_scissors_and_original_spans() {
         assert_eq!(r.diagnostics[0].span, Some(Span { start: 0, end: 0 }));
     }
 
-    // Near-miss scissors lines are ordinary comments (do not truncate following content).
+    // Non-exact scissors markers are ordinary '#' comments (matching Git's wt_status_locate_end).
     for not_scissors in [
-        "# --- >8 ----\nfeat(cli): a\n",
-        "# ---- >8 ---\nfeat(cli): a\n",
-        "# ---- >8 ---- extra\nfeat(cli): a\n",
+        "# ---- >8 ----\nfeat(cli): a\n",
+        "# -------- >8 --------\nfeat(cli): a\n",
+        "# ------------------------ >8 ------------------------ \nfeat(cli): a\n",
+        "#\t------------------------ >8 ------------------------\nfeat(cli): a\n",
+        "# ------------------------ 8< ------------------------\nfeat(cli): a\n",
     ] {
         assert_eq!(
             check_message(not_scissors, &p).status,
@@ -564,6 +570,14 @@ fn strip_comments_leading_blanks_scissors_and_original_spans() {
             "{not_scissors:?}"
         );
     }
+
+    // Short scissors marker does not hide an invalid footer that Git itself keeps.
+    let short_marker_footer = "feat(cli): x\n\n# ---- >8 ----\nRefs #\n";
+    let r = check_message(short_marker_footer, &p);
+    assert_eq!(r.status, Status::Invalid);
+    assert_eq!(r.diagnostics[0].code, "commit.footer.invalid");
+    let span = r.diagnostics[0].span.as_ref().unwrap();
+    assert_eq!(&short_marker_footer[span.start..span.end], "Refs #");
 
     // Indented '#' is not a comment.
     let indented = "feat(cli): a\n # not a comment\n";
@@ -610,14 +624,15 @@ fn strip_comments_footers_merges_reverts_and_raw_limits() {
 
     // Raw NUL, bare CR, and 1 MiB checks still run BEFORE stripping (even after scissors).
     for bad in [
-        "feat: a\n# ---- >8 ----\n\0",
-        "feat: a\n# ---- >8 ----\n\rx",
+        "feat: a\n# ------------------------ >8 ------------------------\n\0",
+        "feat: a\n# ------------------------ >8 ------------------------\n\rx",
     ] {
         let r = check_message(bad, &p);
         assert_eq!(r.status, Status::Error, "{bad:?}");
         assert_eq!(r.diagnostics[0].code, "input.content.unsupported");
     }
-    let mut oversize = "feat: a\n# ---- >8 ----\n".to_string();
+    let mut oversize =
+        "feat: a\n# ------------------------ >8 ------------------------\n".to_string();
     oversize.push_str(&"x".repeat(INPUT_LIMIT - oversize.len() + 1));
     let r = check_message(&oversize, &p);
     assert_eq!(r.status, Status::Error);

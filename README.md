@@ -137,7 +137,7 @@ fluidise-clint (--file <path> | --stdin) (--config <path> | --defaults) [--strip
 | `--file <path>` | Read the commit message from a regular file. Path `-` is treated as a literal file named `-`. Paths beginning with `-` require `--file=--name` or `--file ./--name`. |
 | `--config <path>` | Read only the specified configuration file; no Git discovery. |
 | `--defaults` | Use built-in rules without a configuration file or Git discovery. |
-| `--strip-comments` | Strip Git `#` comment lines, leading blank lines exposed by leading comments, and content from a Git scissors line (`# ---- >8 ----`) onward in memory before validation. Combines by logical OR with `[commit] strip-comments`. |
+| `--strip-comments` | Strip Git `#` comment lines, leading blank lines, and content from Git's exact scissors line (`# ------------------------ >8 ------------------------`) onward in memory before validation. Combines by logical OR with `[commit] strip-comments`. |
 | `--human` | Opt-in plain English text output (status on `stdout`, diagnostics on `stderr`). Argument errors still return JSON. |
 | `--help` | Print help information and exit. Must be used alone. |
 | `--version` | Print version information and exit. Must be used alone. |
@@ -281,7 +281,7 @@ strip-comments = false
 - `max-title-length` *(positive integer, optional)*: Maximum allowed title line length, counted in Unicode code points.
 - `ignore-merges` *(boolean, optional, default: `true`)*: Ignores exact standard Git merge commit messages.
 - `ignore-reverts` *(boolean, optional, default: `true`)*: Ignores exact standard Git revert commit messages.
-- `strip-comments` *(boolean, optional, default: `false`)*: Ignores `#` lines at column 0, truncates from a Git scissors line (`#` + space/tab + ≥ 4 `-` + ` >8 ` + ≥ 4 `-`) onward, and drops leading blank lines exposed by stripped leading comments. Diagnostic spans remain byte offsets in the original raw input. Raw input limits, UTF-8, and NUL/bare-CR checks still run before stripping.
+- `strip-comments` *(boolean, optional, default: `false`)*: Ignores `#` lines at column 0, drops leading blank lines before the first kept line (matching `git stripspace --strip-comments`), and truncates from Git's exact scissors line (`# ------------------------ >8 ------------------------`) onward. Diagnostic spans remain byte offsets in the original raw input. Raw input limits, UTF-8, and NUL/bare-CR checks still run before stripping.
 - `[commit.severity]` *(table, optional)*: Maps policy rule codes (`commit.type.not_allowed`, `commit.scope.not_allowed`, `commit.title.too_long`, `commit.temporary.not_allowed`) to `"error"` (default), `"warning"`, or `"off"`. Specification rules cannot be relaxed.
 
 Temporary commit messages beginning with `fixup!`, `squash!`, or `amend!` are rejected by default with `commit.temporary.not_allowed`. Setting `"commit.temporary.not_allowed" = "warning"` emits a warning with `status: "valid"`, and `"off"` reports `status: "ignored"` with `"reason": "temporary"`. See [ADR 0004](docs/adr/0004-warning-severity-and-temporary-commits.md).
@@ -320,7 +320,7 @@ fluidise-clint --file "$1" --defaults --strip-comments
 ```
 
 > [!IMPORTANT]
-> By default, `fluidise-clint` checks the exact raw bytes provided. Pass `--strip-comments` (or set `strip-comments = true` in `fluidise.toml`) when invoking `fluidise-clint` from a `commit-msg` hook so Git `#` comments and `git commit -v` scissors diffs (`# ------------------------ >8 ------------------------`) are ignored in memory without modifying the file on disk. Raw 1 MiB, UTF-8, and NUL/bare-CR checks still apply to the full input before stripping.
+> By default, `fluidise-clint` checks the exact raw bytes provided. Pass `--strip-comments` (or set `strip-comments = true` in `fluidise.toml`) when invoking `fluidise-clint` from a `commit-msg` hook so Git `#` comments and `git commit -v` scissors diffs (`# ------------------------ >8 ------------------------`) are ignored in memory without modifying the file on disk. Raw 1 MiB, UTF-8, and NUL/bare-CR checks still apply to the full input before stripping. Note that `commit-msg` hooks cannot detect whether `git commit` was invoked with `-m` (where Git's default `whitespace` cleanup keeps `#` lines) or with an editor/`-v`; with `--strip-comments`, `#` lines are also ignored during `git commit -m`.
 
 ## Documentation and License
 

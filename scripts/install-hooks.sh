@@ -22,15 +22,24 @@ COMMIT_MSG_FILE="$1"
 # Git invokes commit-msg from the non-bare worktree root; manual use requires the CLI.
 REPO_ROOT="$PWD"
 
-# Prefer compiled release binary for maximum speed, fall back to debug or cargo run
-if [ -x "$REPO_ROOT/target/release/fluidise-clint" ]; then
-    LINTER="$REPO_ROOT/target/release/fluidise-clint"
-elif [ -x "$REPO_ROOT/target/debug/fluidise-clint" ]; then
-    LINTER="$REPO_ROOT/target/debug/fluidise-clint"
+RELEASE_LINTER="$REPO_ROOT/target/release/fluidise-clint"
+DEBUG_LINTER="$REPO_ROOT/target/debug/fluidise-clint"
+
+# Prefer the newer compiled binary when both exist (release on ties), else build debug
+if [ -x "$RELEASE_LINTER" ] && [ -x "$DEBUG_LINTER" ]; then
+    if [ "$DEBUG_LINTER" -nt "$RELEASE_LINTER" ]; then
+        LINTER="$DEBUG_LINTER"
+    else
+        LINTER="$RELEASE_LINTER"
+    fi
+elif [ -x "$RELEASE_LINTER" ]; then
+    LINTER="$RELEASE_LINTER"
+elif [ -x "$DEBUG_LINTER" ]; then
+    LINTER="$DEBUG_LINTER"
 else
     # Build debug binary quietly if not present
     (cd "$REPO_ROOT" && cargo build --quiet --bin fluidise-clint)
-    LINTER="$REPO_ROOT/target/debug/fluidise-clint"
+    LINTER="$DEBUG_LINTER"
 fi
 
 if ! "$LINTER" --file "$COMMIT_MSG_FILE" --defaults --strip-comments --human; then

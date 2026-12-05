@@ -200,19 +200,14 @@ pub fn check_message(text: &str, policy: &Policy) -> CheckResult {
     ds.result(Status::Valid, Status::Invalid, summary())
 }
 
-#[derive(Clone, Copy, Eq, PartialEq)]
-enum LeadingState {
-    BeforeContent,
-    AfterLeadingComment,
-    Started,
-}
+const SCISSORS_LINE: &str = "# ------------------------ >8 ------------------------";
 
 #[derive(Clone)]
 struct Lines<'a> {
     rest: &'a str,
     offset: usize,
     strip_comments: bool,
-    leading: LeadingState,
+    started: bool,
     next_content_at: usize,
     done: bool,
 }
@@ -228,7 +223,7 @@ impl<'a> Lines<'a> {
             rest,
             offset: 0,
             strip_comments,
-            leading: LeadingState::BeforeContent,
+            started: false,
             next_content_at: 0,
             done: false,
         }
@@ -255,7 +250,7 @@ impl<'a> Lines<'a> {
     fn find_next_content(&self) -> Option<usize> {
         let mut probe = self.clone();
         while let Some((line, start)) = probe.next_raw() {
-            if is_scissors_line(line) {
+            if line == SCISSORS_LINE {
                 return None;
             }
             if line.starts_with('#') || line.is_empty() {
@@ -275,18 +270,15 @@ impl<'a> Iterator for Lines<'a> {
             return self.next_raw();
         }
         while let Some((line, start)) = self.next_raw() {
-            if is_scissors_line(line) {
+            if line == SCISSORS_LINE {
                 self.done = true;
                 return None;
             }
             if line.starts_with('#') {
-                if self.leading == LeadingState::BeforeContent {
-                    self.leading = LeadingState::AfterLeadingComment;
-                }
                 continue;
             }
             if line.is_empty() {
-                if self.leading == LeadingState::AfterLeadingComment {
+                if !self.started {
                     continue;
                 }
                 if start >= self.next_content_at {
@@ -298,34 +290,11 @@ impl<'a> Iterator for Lines<'a> {
                     }
                 }
             }
-            self.leading = LeadingState::Started;
+            self.started = true;
             return Some((line, start));
         }
         None
     }
-}
-
-fn is_scissors_line(line: &str) -> bool {
-    let Some(rest) = line.strip_prefix('#') else {
-        return false;
-    };
-    let Some(rest) = rest.strip_prefix(' ').or_else(|| rest.strip_prefix('\t')) else {
-        return false;
-    };
-    let left_dashes = rest.bytes().take_while(|&b| b == b'-').count();
-    if left_dashes < 4 {
-        return false;
-    }
-    let Some(rest) = rest[left_dashes..].strip_prefix(" >8 ") else {
-        return false;
-    };
-    let right_dashes = rest.bytes().take_while(|&b| b == b'-').count();
-    if right_dashes < 4 {
-        return false;
-    }
-    rest[right_dashes..]
-        .bytes()
-        .all(|b| b == b' ' || b == b'\t')
 }
 fn header(title: &str) -> Option<(&str, Option<&str>)> {
     if !title.contains(": ") {

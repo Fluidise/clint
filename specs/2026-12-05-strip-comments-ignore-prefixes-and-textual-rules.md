@@ -22,7 +22,7 @@ Related ADRs: [ADR 0001](../docs/adr/0001-competitor-feature-gaps-and-evolution-
 - **Configuration** (`src/configuration.rs:15-265`, `src/lib.rs:177-200`, 2026-12-05): `[commit]` requires `version = 1`; supports `allowed-types`, `allowed-scopes`, `max-title-length`, `ignore-merges` (default `true`), `ignore-reverts` (default `true`), and `[commit.severity]` over 4 `TUNABLE_CODES`. Unknown keys fail with `config.key.unknown` (exit `2`).
 - **Validation engine** (`src/message.rs:8-309`, `src/lib.rs:20-23`, 2026-12-05): `INPUT_LIMIT = 1_048_576`, `OUTPUT_LIMIT = 262_144`, `DIAGNOSTIC_LIMIT = 20`, `DIAGNOSTIC_TEXT_LIMIT = 512`. Rejects NUL (`\0`) and bare CR (`\r` not followed by `\n`) upfront (`src/message.rs:20-35`). Emits zero-based half-open byte spans in original input. Errors displace warnings at the 20-diagnostic cap (`src/lib.rs:235-247`).
 - **Hook wrapper** (`scripts/install-hooks.sh:36`, 2026-12-05): runs `"$LINTER" --file "$COMMIT_MSG_FILE" --defaults --human`.
-- **Git reference behavior** (`git version 2.56.0`, probed 2026-12-05): `git stripspace --strip-comments` removes `#` lines and leading blank lines exposed by leading comments; Git scissors (`cleanup=scissors`) truncates from the scissors line onward.
+- **Git reference behavior** (`git version 2.56.0`, probed 2026-12-05): `git stripspace --strip-comments` removes `#` lines and leading blank lines; Git scissors (`cleanup=scissors`, `wt_status_locate_end`) truncates only from the exact line `# ------------------------ >8 ------------------------` onward.
 
 ### First task, before any code
 Re-run `cargo test --locked`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo fmt --all -- --check`, and verify `src/cli.rs`, `src/configuration.rs`, `src/message.rs`, `src/lib.rs`, and `scripts/install-hooks.sh` match the facts above. If any load-bearing fact changed, stop and report before editing.
@@ -34,7 +34,7 @@ Re-run `cargo test --locked`, `cargo clippy --locked --all-targets -- -D warning
 ### Goals (delivered in 3 incremental PRs)
 1. **PR 1 — `strip-comments` (Git comment & scissors cleanup)**
    - Support `[commit] strip-comments = <bool>` (default `false`) in `fluidise.toml` and `--strip-comments` on the CLI as an input-preprocessing flag (compatible with both `--defaults` and `--config`; logical OR when both are set).
-   - When enabled, ignore lines starting with `#` at column 0, truncate everything from a Git scissors line onward (`#` + space/tab + ≥ 4 `-` + ` >8 ` + ≥ 4 `-`, optional trailing horizontal whitespace), and drop leading blank lines exposed by stripped leading comments, while keeping all diagnostic spans as zero-based byte offsets into the **original** raw input.
+   - When enabled, ignore lines starting with `#` at column 0, truncate everything from Git's exact scissors line (`# ------------------------ >8 ------------------------`) onward, and drop leading blank lines before the first kept line (matching `git stripspace --strip-comments`), while keeping all diagnostic spans as zero-based byte offsets into the **original** raw input.
    - Update `scripts/install-hooks.sh` to pass `--strip-comments` so local `git commit -v` works out of the box with `--defaults`.
 2. **PR 2 — `ignore-prefixes` (literal prefix exemptions)**
    - Support `[commit] ignore-prefixes = ["..."]` (case-sensitive literal title prefixes).

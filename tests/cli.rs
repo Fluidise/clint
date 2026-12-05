@@ -695,6 +695,21 @@ fn generated_hook_selects_binary_without_git_and_preserves_build_fallback() {
         &debug.join("fluidise-clint"),
         "#!/bin/sh\nprintf 'debug\\n'\n",
     );
+    // Make debug explicitly older than release first, then newer to verify stale-release handling.
+    let old_time = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000);
+    let new_time = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(2_000_000);
+    fs::File::options()
+        .write(true)
+        .open(release.join("fluidise-clint"))
+        .unwrap()
+        .set_modified(new_time)
+        .unwrap();
+    fs::File::options()
+        .write(true)
+        .open(debug.join("fluidise-clint"))
+        .unwrap()
+        .set_modified(old_time)
+        .unwrap();
     hook_script(
         &bin.join("cargo"),
         "#!/bin/sh\nprintf '%s\\n' \"$PWD\" \"$@\" > \"$HOOK_TEST_LOG\"\ncp \"$HOOK_TEST_LINTER\" target/debug/fluidise-clint\n",
@@ -714,14 +729,37 @@ fn generated_hook_selects_binary_without_git_and_preserves_build_fallback() {
             .output()
             .unwrap()
     };
-    for (expected, remove) in [("release\n", &release), ("debug\n", &debug)] {
-        let out = invoke();
-        assert_eq!(out.status.code(), Some(0), "{out:?}");
-        assert_eq!(out.stdout, expected.as_bytes());
-        assert_eq!(out.stderr, b"");
-        assert!(!log.exists());
-        fs::remove_file(remove.join("fluidise-clint")).unwrap();
-    }
+    // Newer release beats older debug.
+    let out = invoke();
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert_eq!(out.stdout, b"release\n");
+    assert_eq!(out.stderr, b"");
+    assert!(!log.exists());
+    // Newer debug beats a stale release binary.
+    fs::File::options()
+        .write(true)
+        .open(release.join("fluidise-clint"))
+        .unwrap()
+        .set_modified(old_time)
+        .unwrap();
+    fs::File::options()
+        .write(true)
+        .open(debug.join("fluidise-clint"))
+        .unwrap()
+        .set_modified(new_time)
+        .unwrap();
+    let out = invoke();
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert_eq!(out.stdout, b"debug\n");
+    assert_eq!(out.stderr, b"");
+    assert!(!log.exists());
+    fs::remove_file(release.join("fluidise-clint")).unwrap();
+    let out = invoke();
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert_eq!(out.stdout, b"debug\n");
+    assert_eq!(out.stderr, b"");
+    assert!(!log.exists());
+    fs::remove_file(debug.join("fluidise-clint")).unwrap();
     let out = invoke();
     assert_eq!(out.status.code(), Some(0), "{out:?}");
     assert_eq!(out.stdout, b"built\n");
@@ -819,7 +857,8 @@ fn strip_comments_cli_flag_config_or_and_raw_limits() {
     );
 
     // Invalid message after leading comment preserves exact original byte span in JSON & --human.
-    let invalid_msg = "# comment\n\nbad header\n# ---- >8 ----\ndiff\n";
+    let invalid_msg =
+        "# comment\n\nbad header\n# ------------------------ >8 ------------------------\ndiff\n";
     fs::write(t.0.join("COMMIT_EDITMSG"), invalid_msg).unwrap();
     let v = json(
         &invoke(
@@ -858,7 +897,7 @@ fn strip_comments_cli_flag_config_or_and_raw_limits() {
     );
 
     // Raw UTF-8 and 1 MiB checks run before stripping, even after a scissors line.
-    let bad_utf8 = b"feat: ok\n# ---- >8 ----\n\xff";
+    let bad_utf8 = b"feat: ok\n# ------------------------ >8 ------------------------\n\xff";
     assert_eq!(
         json(
             &invoke(
@@ -870,7 +909,8 @@ fn strip_comments_cli_flag_config_or_and_raw_limits() {
         )["diagnostics"][0]["code"],
         "input.encoding.invalid"
     );
-    let mut oversize = b"feat: ok\n# ---- >8 ----\n".to_vec();
+    let mut oversize =
+        b"feat: ok\n# ------------------------ >8 ------------------------\n".to_vec();
     oversize.resize(fluidise_clint::INPUT_LIMIT + 1, b'x');
     assert_eq!(
         json(
