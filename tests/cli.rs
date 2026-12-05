@@ -1073,3 +1073,104 @@ fn ignore_prefixes_cli_json_human_and_config_errors() {
         serde_json::json!(["commit", "ignore-prefixes"])
     );
 }
+
+#[test]
+fn textual_policy_rules_cli_json_human_and_config_errors() {
+    let t = Temp::new();
+    // Style rules default to warning -> exit 0 in JSON and --human.
+    fs::write(
+        t.0.join("style.toml"),
+        "[commit]\nversion=1\nsubject-case='lowercase'\nforbid-trailing-period=true\nmin-title-length=20\nmax-body-line-length=10\nmin-body-length=20\n",
+    )
+    .unwrap();
+    let style_msg = b"feat: Bad.\n\nlong body line here\n";
+    let v = json(
+        &invoke(
+            &t.0,
+            &["--stdin", "--config", "style.toml"],
+            Some(style_msg),
+        ),
+        0,
+    );
+    assert_eq!(v["status"], "valid");
+    assert_eq!(v["schema_version"], 2);
+    let diags = v["diagnostics"].as_array().unwrap();
+    assert_eq!(diags.len(), 5);
+    assert!(diags.iter().all(|d| d["severity"] == "warning"));
+
+    let human = invoke(
+        &t.0,
+        &["--stdin", "--config", "style.toml", "--human"],
+        Some(style_msg),
+    );
+    assert_eq!(human.status.code(), Some(0));
+    assert_eq!(human.stdout, b"valid\n");
+    let stderr = String::from_utf8(human.stderr).unwrap();
+    assert!(stderr.contains("warning commit.description.case"));
+    assert!(stderr.contains("warning commit.description.trailing_period"));
+    assert!(stderr.contains("warning commit.title.too_short"));
+    assert!(stderr.contains("warning commit.body.line_too_long"));
+    assert!(stderr.contains("warning commit.body.too_short"));
+
+    // Governance rules default to error -> exit 1 in JSON and --human.
+    fs::write(
+        t.0.join("gov.toml"),
+        "[commit]\nversion=1\nrequire-signed-off-by=true\nrequire-ticket-prefixes=['JIRA-']\nforbidden-title-words=['WIP']\nrequire-scope=true\n",
+    )
+    .unwrap();
+    let gov_msg = b"feat: WIP feature\n";
+    let v = json(
+        &invoke(&t.0, &["--stdin", "--config", "gov.toml"], Some(gov_msg)),
+        1,
+    );
+    assert_eq!(v["status"], "invalid");
+    let diags = v["diagnostics"].as_array().unwrap();
+    assert_eq!(diags.len(), 4);
+    assert!(diags.iter().all(|d| d["severity"] == "error"));
+
+    let human = invoke(
+        &t.0,
+        &["--stdin", "--config", "gov.toml", "--human"],
+        Some(gov_msg),
+    );
+    assert_eq!(human.status.code(), Some(1));
+    assert_eq!(human.stdout, b"invalid\n");
+    let stderr = String::from_utf8(human.stderr).unwrap();
+    assert!(stderr.contains("error commit.scope.missing"));
+    assert!(stderr.contains("error commit.title.forbidden_word"));
+    assert!(stderr.contains("error commit.footer.signed_off_by_missing"));
+    assert!(stderr.contains("error commit.ticket.missing"));
+
+    // Config validation errors exit 2 with config.value.invalid.
+    for (file, contents) in [
+        (
+            "min-gt-max.toml",
+            "[commit]\nversion=1\nmin-title-length=30\nmax-title-length=20\n".to_string(),
+        ),
+        (
+            "bad-case.toml",
+            "[commit]\nversion=1\nsubject-case='TitleCase'\n".to_string(),
+        ),
+        (
+            "too-many-words.toml",
+            format!(
+                "[commit]\nversion=1\nforbidden-title-words=[{}]\n",
+                (0..65)
+                    .map(|i| format!("'w{i}'"))
+                    .collect::<Vec<_>>()
+                    .join(",")
+            ),
+        ),
+    ] {
+        fs::write(t.0.join(file), contents).unwrap();
+        let err = json(
+            &invoke(&t.0, &["--stdin", "--config", file], Some(b"feat: ok\n")),
+            2,
+        );
+        assert_eq!(err["status"], "error", "{file}");
+        assert_eq!(
+            err["diagnostics"][0]["code"], "config.value.invalid",
+            "{file}"
+        );
+    }
+}

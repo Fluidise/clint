@@ -173,12 +173,21 @@ pub(crate) enum AllowedTypes {
     Custom(Vec<String>),
 }
 
-/// Policy rules whose level `[commit.severity]` may change.
-pub(crate) const TUNABLE_CODES: [&str; 4] = [
-    "commit.type.not_allowed",
-    "commit.scope.not_allowed",
-    "commit.title.too_long",
-    "commit.temporary.not_allowed",
+/// Policy rules whose level `[commit.severity]` may change, paired with their default level.
+pub(crate) const TUNABLE_RULES: [(&str, Level); 13] = [
+    ("commit.type.not_allowed", Level::Error),
+    ("commit.scope.not_allowed", Level::Error),
+    ("commit.title.too_long", Level::Error),
+    ("commit.temporary.not_allowed", Level::Error),
+    ("commit.description.case", Level::Warning),
+    ("commit.description.trailing_period", Level::Warning),
+    ("commit.title.too_short", Level::Warning),
+    ("commit.body.line_too_long", Level::Warning),
+    ("commit.body.too_short", Level::Warning),
+    ("commit.footer.signed_off_by_missing", Level::Error),
+    ("commit.ticket.missing", Level::Error),
+    ("commit.title.forbidden_word", Level::Error),
+    ("commit.scope.missing", Level::Error),
 ];
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Level {
@@ -186,18 +195,33 @@ pub(crate) enum Level {
     Warning,
     Off,
 }
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum SubjectCase {
+    Any,
+    Lowercase,
+}
 
 /// Immutable validated rules. Only `prepare_policy` can construct this type.
 #[derive(Clone, Debug)]
+#[allow(clippy::struct_excessive_bools)]
 pub struct Policy {
     pub(crate) allowed_types: AllowedTypes,
     allowed_scopes: Option<Vec<String>>,
     max_title_length: Option<u64>,
+    min_title_length: Option<u64>,
+    max_body_line_length: Option<u64>,
+    min_body_length: Option<u64>,
+    subject_case: SubjectCase,
+    forbid_trailing_period: bool,
+    require_signed_off_by: bool,
+    require_ticket_prefixes: Vec<String>,
+    forbidden_title_words: Vec<String>,
+    require_scope: bool,
     ignore_merges: bool,
     ignore_reverts: bool,
     ignore_prefixes: Vec<String>,
     strip_comments: bool,
-    levels: [Level; TUNABLE_CODES.len()],
+    levels: [Level; TUNABLE_RULES.len()],
     summary: ConfigurationSummary,
 }
 impl Policy {
@@ -221,9 +245,9 @@ impl Policy {
     }
 
     pub(crate) fn level(&self, code: &str) -> Level {
-        TUNABLE_CODES
+        TUNABLE_RULES
             .iter()
-            .position(|c| *c == code)
+            .position(|(c, _)| *c == code)
             .map_or(Level::Error, |i| self.levels[i])
     }
 }
@@ -248,7 +272,14 @@ impl Diagnostics {
             && let Some(i) = self
                 .items
                 .iter()
-                .rposition(|w| w.severity == Severity::Warning)
+                .rposition(|w| {
+                    w.severity == Severity::Warning && w.code == "commit.body.line_too_long"
+                })
+                .or_else(|| {
+                    self.items
+                        .iter()
+                        .rposition(|w| w.severity == Severity::Warning)
+                })
         {
             self.items.remove(i);
             self.items.push(d);
@@ -261,6 +292,26 @@ impl Diagnostics {
             Level::Warning => {
                 d.severity = Severity::Warning;
                 self.push(d);
+            }
+            Level::Error => self.push(d),
+        }
+    }
+    /// Push a post-loop policy-rule diagnostic, displacing a repeated
+    /// `commit.body.line_too_long` warning at the cap so line-level warning
+    /// saturation never masks whole-message diagnostics like `commit.body.too_short`.
+    pub(crate) fn push_rule_priority(&mut self, policy: &Policy, mut d: Diagnostic) {
+        match policy.level(d.code) {
+            Level::Off => {}
+            Level::Warning => {
+                d.severity = Severity::Warning;
+                if self.items.len() < DIAGNOSTIC_LIMIT {
+                    self.items.push(d);
+                } else if let Some(i) = self.items.iter().rposition(|w| {
+                    w.severity == Severity::Warning && w.code == "commit.body.line_too_long"
+                }) {
+                    self.items.remove(i);
+                    self.items.push(d);
+                }
             }
             Level::Error => self.push(d),
         }

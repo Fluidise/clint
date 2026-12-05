@@ -57,6 +57,15 @@ version = 1
 allowed-types = ["feat", "fix", "docs", "deps"]
 allowed-scopes = ["cli", "parser"]
 max-title-length = 72
+min-title-length = 10
+subject-case = "lowercase"
+forbid-trailing-period = true
+max-body-line-length = 100
+min-body-length = 1
+require-signed-off-by = true
+require-ticket-prefixes = ["PROJ-"]
+forbidden-title-words = ["WIP", "TODO"]
+require-scope = false
 ignore-merges = true
 ignore-reverts = true
 ignore-prefixes = ["Bump ", "Release "]
@@ -68,9 +77,13 @@ strip-comments = false
 
 All fields except the configured section's version are optional. Types replace the default list rather than extending it; scopes are exact and optional; there is no default title-length limit. Length is measured in Unicode code points; diagnostic spans are original zero-based, half-open byte ranges. Default types: feat, fix, docs, style, refactor, perf, test, build, ci, chore, revert. Only approved exact merge/revert templates are ignored, with no proof of provenance. `ignore-prefixes` matches exact, case-sensitive literal title prefixes and returns `status: "ignored"` with `reason: "prefix"` (exit `0`). Exemptions are evaluated after optional `strip-comments` in the order: `ignore-merges` / `ignore-reverts` → `ignore-prefixes` → temporary commits (`fixup!`, `squash!`, `amend!`). `fixup!`, `squash!` and `amend!` messages are refused by default.
 
-`[commit.severity]` sets policy rules to `"error"` (default), `"warning"` or `"off"`: `commit.type.not_allowed`, `commit.scope.not_allowed`, `commit.title.too_long` and `commit.temporary.not_allowed`. For temporary messages, `"off"` reports `ignored` with reason `temporary`. Conventional Commits specification rules cannot be relaxed. A local hook can use a relaxed file while CI keeps `--defaults`. See [ADR 0004](docs/adr/0004-warning-severity-and-temporary-commits.md).
+Optional textual policy rules (all disabled unless configured):
+- **Style rules (default `"warning"`)**: `subject-case` (`"lowercase"` or `"any"`, `commit.description.case`), `forbid-trailing-period` (`commit.description.trailing_period`), `min-title-length` (`commit.title.too_short`, must not exceed `max-title-length`), `max-body-line-length` (`commit.body.line_too_long`, `http://` and `https://` lines exempt), and `min-body-length` (`commit.body.too_short`, trimmed body excluding footers; `1` requires a non-empty body).
+- **Governance rules (default `"error"`)**: `require-signed-off-by` (`commit.footer.signed_off_by_missing`), `require-ticket-prefixes` (`commit.ticket.missing`, `<PREFIX><1+ ASCII digits>` at word boundary anywhere in the stripped message), `forbidden-title-words` (`commit.title.forbidden_word`, ASCII case-insensitive whole-word match on the title line), and `require-scope` (`commit.scope.missing`).
 
-Message and entire TOML: 1,048,576 bytes each. JSON including LF: 262,144 bytes. At most 20 diagnostics; collection stops at the cap and reports `diagnostics_complete: false`; errors displace warnings at the cap. Diagnostic text is capped at 512 code points. Pattern lists (such as `ignore-prefixes`) are capped at 64 unique, non-empty entries of at most 128 bytes each with no control characters. JSON is encoded in a bounded buffer before emission; oversize reports are replaced with `tool.output.limit_exceeded`. Files must be regular (symlinks to regular files allowed); explicit stdin is the stream interface. No general memory or wall-clock bound is promised. The TOML reader's native recursion guard covers arrays/inline tables, not arbitrary dotted/explicit table depths.
+`[commit.severity]` sets any of the 13 policy rules to `"error"`, `"warning"` or `"off"`: `commit.type.not_allowed`, `commit.scope.not_allowed`, `commit.title.too_long`, `commit.temporary.not_allowed` (all default `"error"`), the 5 style codes above (default `"warning"`), and the 4 governance codes above (default `"error"`). For temporary messages, `"off"` reports `ignored` with reason `temporary`. Conventional Commits specification rules cannot be relaxed. A local hook can use a relaxed file while CI keeps `--defaults`. See [ADR 0004](docs/adr/0004-warning-severity-and-temporary-commits.md).
+
+Message and entire TOML: 1,048,576 bytes each. JSON including LF: 262,144 bytes. At most 20 diagnostics; collection stops at the cap and reports `diagnostics_complete: false`; errors displace warnings at the cap. Diagnostic text is capped at 512 code points. Pattern lists (`ignore-prefixes`, `require-ticket-prefixes`, `forbidden-title-words`) are capped at 64 unique, non-empty entries of at most 128 bytes each with no control characters. JSON is encoded in a bounded buffer before emission; oversize reports are replaced with `tool.output.limit_exceeded`. Files must be regular (symlinks to regular files allowed); explicit stdin is the stream interface. No general memory or wall-clock bound is promised. The TOML reader's native recursion guard covers arrays/inline tables, not arbitrary dotted/explicit table depths.
 
 ## Repeated agent CLI calls
 

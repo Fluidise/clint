@@ -266,6 +266,15 @@ version = 1
 allowed-types = ["feat", "fix", "docs", "chore"]
 allowed-scopes = ["cli", "engine", "parser"]
 max-title-length = 72
+min-title-length = 10
+subject-case = "lowercase"
+forbid-trailing-period = true
+max-body-line-length = 100
+min-body-length = 1
+require-signed-off-by = true
+require-ticket-prefixes = ["PROJ-", "#"]
+forbidden-title-words = ["WIP", "TODO"]
+require-scope = false
 ignore-merges = true
 ignore-reverts = true
 ignore-prefixes = ["Bump ", "Release "]
@@ -274,17 +283,35 @@ strip-comments = false
 [commit.severity]
 "commit.title.too_long" = "warning"
 "commit.temporary.not_allowed" = "off"
+"commit.description.case" = "error"
 ```
 
 - `version` *(integer, required)*: Must be `1`.
 - `allowed-types` *(array of strings, optional)*: Replaces (does not extend) the default types list. Types must start with an ASCII lowercase letter and contain only lowercase ASCII letters, digits, or hyphens.
 - `allowed-scopes` *(array of strings, optional)*: Exact, case-sensitive scope strings. When set, only listed scopes are permitted.
-- `max-title-length` *(positive integer, optional)*: Maximum allowed title line length, counted in Unicode code points.
+- `max-title-length` *(positive integer, optional)*: Maximum allowed title line length, counted in Unicode code points (`commit.title.too_long`, default severity `error`).
 - `ignore-merges` *(boolean, optional, default: `true`)*: Ignores exact standard Git merge commit messages.
 - `ignore-reverts` *(boolean, optional, default: `true`)*: Ignores exact standard Git revert commit messages.
 - `ignore-prefixes` *(array of strings, optional)*: Exact, case-sensitive literal title prefixes to ignore (`status: "ignored"`, `"reason": "prefix"`, exit `0`). Non-empty array of at most 64 unique, non-empty strings up to 128 bytes each, with no control characters (including `\n` and `\r`). Exemptions are evaluated after optional `strip-comments` in the order: `ignore-merges` / `ignore-reverts` → `ignore-prefixes` → temporary commits (`fixup!`, `squash!`, `amend!`).
 - `strip-comments` *(boolean, optional, default: `false`)*: Ignores `#` lines at column 0, drops leading blank lines before the first kept line (matching `git stripspace --strip-comments`), and truncates from Git's exact scissors line (`# ------------------------ >8 ------------------------`) onward. Diagnostic spans remain byte offsets in the original raw input. Raw input limits, UTF-8, and NUL/bare-CR checks still run before stripping.
-- `[commit.severity]` *(table, optional)*: Maps policy rule codes (`commit.type.not_allowed`, `commit.scope.not_allowed`, `commit.title.too_long`, `commit.temporary.not_allowed`) to `"error"` (default), `"warning"`, or `"off"`. Specification rules cannot be relaxed.
+
+#### Optional Textual Policy Rules
+
+All 9 textual policy rules are disabled unless configured under `[commit]`, and every rule can be tuned in `[commit.severity]` (`"error"`, `"warning"`, or `"off"`). Style rules default to `"warning"` once enabled; governance rules default to `"error"`:
+
+| Config Key | Type | Diagnostic Code | Default Severity | Behavior |
+| :--- | :--- | :--- | :---: | :--- |
+| `subject-case` | `"lowercase"` \| `"any"` | `commit.description.case` | `warning` | First non-whitespace character of the description must not be uppercase. Skipped when `commit.header.invalid` fires. |
+| `forbid-trailing-period` | `bool` | `commit.description.trailing_period` | `warning` | Trimmed description must not end with `.`. Skipped when `commit.header.invalid` fires. |
+| `min-title-length` | `integer > 0` | `commit.title.too_short` | `warning` | Minimum title length in Unicode code points. Must not exceed `max-title-length`. |
+| `max-body-line-length` | `integer > 0` | `commit.body.line_too_long` | `warning` | Maximum line length in Unicode code points on body and footer lines. Lines containing `http://` or `https://` are exempt. |
+| `min-body-length` | `integer > 0` | `commit.body.too_short` | `warning` | Minimum Unicode code points of the trimmed body excluding footers (`1` requires a non-empty body). |
+| `require-signed-off-by` | `bool` | `commit.footer.signed_off_by_missing` | `error` | Requires a valid Conventional Commits footer `Signed-off-by: <non-blank>`. |
+| `require-ticket-prefixes` | `array<string>` (64×128) | `commit.ticket.missing` | `error` | Requires `<PREFIX><1+ ASCII digits>` preceded by start-of-line or a non-ASCII-alphanumeric byte anywhere in the stripped message. |
+| `forbidden-title-words` | `array<string>` (64×128) | `commit.title.forbidden_word` | `error` | ASCII case-insensitive whole-word match (bounded by start/end or non-ASCII-alphanumeric bytes) on the title line. |
+| `require-scope` | `bool` | `commit.scope.missing` | `error` | Requires a scope in the commit header. Skipped when `commit.header.invalid` fires. |
+
+- `[commit.severity]` *(table, optional)*: Maps any of the 13 policy rule codes (`commit.type.not_allowed`, `commit.scope.not_allowed`, `commit.title.too_long`, `commit.temporary.not_allowed`, and the 9 textual policy codes above) to `"error"`, `"warning"`, or `"off"`. Specification rules (`commit.header.invalid`, `commit.type.case`, `commit.body.invalid`, `commit.footer.invalid`) cannot be relaxed.
 
 Temporary commit messages beginning with `fixup!`, `squash!`, or `amend!` are rejected by default with `commit.temporary.not_allowed`. Setting `"commit.temporary.not_allowed" = "warning"` emits a warning with `status: "valid"`, and `"off"` reports `status: "ignored"` with `"reason": "temporary"`. See [ADR 0004](docs/adr/0004-warning-severity-and-temporary-commits.md).
 
@@ -304,7 +331,7 @@ To ensure safe execution within autonomous agent runtimes, resource boundaries a
 - **Output Cap**: Maximum `262,144` bytes (256 KiB) for generated JSON output. If exceeded, the payload is replaced with an operational error (`tool.output.limit_exceeded`).
 - **Diagnostic Cap**: At most 20 diagnostics are collected. If additional violations exist, collection halts and `diagnostics_complete` is set to `false`; errors displace warnings at the cap so warnings never mask an error.
 - **Diagnostic Message Length**: Capped at 512 Unicode code points.
-- **Pattern List Cap**: Pattern-list configuration fields (such as `ignore-prefixes`) accept at most 64 unique, non-empty strings of up to 128 bytes each, with no control characters.
+- **Pattern List Cap**: Pattern-list configuration fields (`ignore-prefixes`, `require-ticket-prefixes`, `forbidden-title-words`) accept at most 64 unique, non-empty strings of up to 128 bytes each, with no control characters.
 
 ### Non-Mutation Invariant
 

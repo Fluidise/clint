@@ -838,3 +838,530 @@ fn ignore_prefixes_config_validation_and_bounds() {
         Some("prefix")
     );
 }
+
+#[test]
+fn textual_style_rules_defaults_spans_and_overrides() {
+    // subject-case = "lowercase" (default Warning)
+    let p_case = prepare_policy(Some("[commit]\nversion=1\nsubject-case='lowercase'\n")).unwrap();
+    for ok in ["feat: add search", "feat: 123 items", "feat: écrire"] {
+        let r = check_message(ok, &p_case);
+        assert_eq!(r.status, Status::Valid, "{ok}");
+        assert!(r.diagnostics.is_empty(), "{ok}");
+    }
+    for (msg, expected_slice) in [
+        ("feat: Add search", "A"),
+        ("feat:  Add search", "A"),
+        ("feat(ui): Écrire", "É"),
+    ] {
+        let r = check_message(msg, &p_case);
+        assert_eq!(r.status, Status::Valid, "{msg}");
+        assert_eq!(r.diagnostics.len(), 1, "{msg}");
+        assert_eq!(r.diagnostics[0].code, "commit.description.case");
+        assert_eq!(r.diagnostics[0].severity, Severity::Warning);
+        let span = r.diagnostics[0].span.as_ref().unwrap();
+        assert_eq!(&msg[span.start..span.end], expected_slice);
+    }
+    let p_case_any = prepare_policy(Some("[commit]\nversion=1\nsubject-case='any'\n")).unwrap();
+    assert!(
+        check_message("feat: Add search", &p_case_any)
+            .diagnostics
+            .is_empty()
+    );
+    let p_case_err = prepare_policy(Some(
+        "[commit]\nversion=1\nsubject-case='lowercase'\n[commit.severity]\n'commit.description.case'='error'\n",
+    ))
+    .unwrap();
+    assert_eq!(
+        check_message("feat: Add", &p_case_err).status,
+        Status::Invalid
+    );
+    let p_case_off = prepare_policy(Some(
+        "[commit]\nversion=1\nsubject-case='lowercase'\n[commit.severity]\n'commit.description.case'='off'\n",
+    ))
+    .unwrap();
+    assert!(
+        check_message("feat: Add", &p_case_off)
+            .diagnostics
+            .is_empty()
+    );
+
+    // forbid-trailing-period = true (default Warning)
+    let p_period =
+        prepare_policy(Some("[commit]\nversion=1\nforbid-trailing-period=true\n")).unwrap();
+    assert!(
+        check_message("feat: add search", &p_period)
+            .diagnostics
+            .is_empty()
+    );
+    for msg in ["feat: add search.", "feat: add search.  "] {
+        let r = check_message(msg, &p_period);
+        assert_eq!(r.status, Status::Valid, "{msg}");
+        assert_eq!(r.diagnostics.len(), 1);
+        assert_eq!(r.diagnostics[0].code, "commit.description.trailing_period");
+        assert_eq!(r.diagnostics[0].severity, Severity::Warning);
+        let span = r.diagnostics[0].span.as_ref().unwrap();
+        assert_eq!(&msg[span.start..span.end], ".");
+    }
+
+    // min-title-length (default Warning, Unicode code points)
+    let p_min_title = prepare_policy(Some("[commit]\nversion=1\nmin-title-length=9\n")).unwrap();
+    assert!(
+        check_message("feat: ééé", &p_min_title)
+            .diagnostics
+            .is_empty()
+    );
+    let short = "feat: éé";
+    let r = check_message(short, &p_min_title);
+    assert_eq!(r.status, Status::Valid);
+    assert_eq!(r.diagnostics.len(), 1);
+    assert_eq!(r.diagnostics[0].code, "commit.title.too_short");
+    assert_eq!(r.diagnostics[0].severity, Severity::Warning);
+    assert_eq!(
+        r.diagnostics[0].span,
+        Some(Span {
+            start: 0,
+            end: short.len()
+        })
+    );
+
+    // max-body-line-length (default Warning, URL exemption, body and footer lines)
+    let p_body_len =
+        prepare_policy(Some("[commit]\nversion=1\nmax-body-line-length=15\n")).unwrap();
+    let msg_urls = "feat: add\n\nshort line\nhttps://example.com/very/long/url/path\nhttp://example.org/another/very/long/url\n";
+    assert!(check_message(msg_urls, &p_body_len).diagnostics.is_empty());
+
+    let msg_long_lines =
+        "feat: add\n\nthis body line is too long\nok\nSigned-off-by: Alice <alice@example.com>\n";
+    let r = check_message(msg_long_lines, &p_body_len);
+    assert_eq!(r.status, Status::Valid);
+    assert_eq!(r.diagnostics.len(), 2);
+    for (diag, expected) in r.diagnostics.iter().zip([
+        "this body line is too long",
+        "Signed-off-by: Alice <alice@example.com>",
+    ]) {
+        assert_eq!(diag.code, "commit.body.line_too_long");
+        assert_eq!(diag.severity, Severity::Warning);
+        let span = diag.span.as_ref().unwrap();
+        assert_eq!(&msg_long_lines[span.start..span.end], expected);
+    }
+
+    // min-body-length (default Warning, trimmed body excluding footers)
+    let p_min_body_1 = prepare_policy(Some("[commit]\nversion=1\nmin-body-length=1\n")).unwrap();
+    for no_body in [
+        "feat: add",
+        "feat: add\n\n   \n",
+        "feat: add\n\nSigned-off-by: Alice <a@b.com>\n",
+    ] {
+        let r = check_message(no_body, &p_min_body_1);
+        assert_eq!(r.status, Status::Valid, "{no_body:?}");
+        assert_eq!(r.diagnostics.len(), 1, "{no_body:?}");
+        assert_eq!(r.diagnostics[0].code, "commit.body.too_short");
+        assert_eq!(r.diagnostics[0].severity, Severity::Warning);
+    }
+    let p_min_body_13 = prepare_policy(Some("[commit]\nversion=1\nmin-body-length=13\n")).unwrap();
+    // "First\n\nSecond" has 13 chars; surrounding whitespace and footer are excluded.
+    let exact_body =
+        "feat: add\n\n\n  First\n\nSecond  \n\nSigned-off-by: Alice <alice@example.com>\n";
+    assert!(
+        check_message(exact_body, &p_min_body_13)
+            .diagnostics
+            .is_empty()
+    );
+    let short_body =
+        "feat: add\n\n  First\n\nSecon  \n\nSigned-off-by: Alice <alice@example.com>\n";
+    let r = check_message(short_body, &p_min_body_13);
+    assert_eq!(r.status, Status::Valid);
+    assert_eq!(r.diagnostics.len(), 1);
+    assert_eq!(r.diagnostics[0].code, "commit.body.too_short");
+    let span = r.diagnostics[0].span.as_ref().unwrap();
+    assert_eq!(&short_body[span.start..span.end], "First\n\nSecon");
+}
+
+#[test]
+fn textual_governance_rules_defaults_spans_and_overrides() {
+    // require-signed-off-by = true (default Error)
+    let p_dco = prepare_policy(Some("[commit]\nversion=1\nrequire-signed-off-by=true\n")).unwrap();
+    for ok in [
+        "feat: add\n\nSigned-off-by: Alice <alice@example.com>\n",
+        "feat: add\n\nBody text.\n\nSigned-off-by: Alice <alice@example.com>\nReviewed-by: Bob\n",
+        "feat: add\n\nSigned-off-by: \n  Alice <alice@example.com>\n",
+    ] {
+        let r = check_message(ok, &p_dco);
+        assert_eq!(r.status, Status::Valid, "{ok:?}");
+        assert!(r.diagnostics.is_empty(), "{ok:?}");
+    }
+    for bad in [
+        "feat: add",
+        "feat: add\n\nBody without blank before\nSigned-off-by: Alice <a@b.com>\n",
+        "feat: add\n\nSigned-off-by #Alice\n",
+        "feat: add\n\nsigned-off-by: Alice <a@b.com>\n",
+        "feat: add\n\nSigned-off-by: \n",
+    ] {
+        let r = check_message(bad, &p_dco);
+        assert_eq!(r.status, Status::Invalid, "{bad:?}");
+        assert!(
+            r.diagnostics.iter().any(|d| {
+                d.code == "commit.footer.signed_off_by_missing" && d.severity == Severity::Error
+            }),
+            "{bad:?} => {:?}",
+            r.diagnostics
+        );
+    }
+    let p_dco_warn = prepare_policy(Some(
+        "[commit]\nversion=1\nrequire-signed-off-by=true\n[commit.severity]\n'commit.footer.signed_off_by_missing'='warning'\n",
+    ))
+    .unwrap();
+    let r = check_message("feat: add", &p_dco_warn);
+    assert_eq!(r.status, Status::Valid);
+    assert_eq!(r.diagnostics[0].severity, Severity::Warning);
+
+    // require-ticket-prefixes (default Error)
+    let p_ticket = prepare_policy(Some(
+        "[commit]\nversion=1\nrequire-ticket-prefixes=['JIRA-', '#']\n",
+    ))
+    .unwrap();
+    for ok in [
+        "feat: fix JIRA-123",
+        "feat: fix (JIRA-1)",
+        "feat: add\n\nSee #42 for details.",
+        "feat: add\n\nRefs: JIRA-99\n",
+    ] {
+        let r = check_message(ok, &p_ticket);
+        assert_eq!(r.status, Status::Valid, "{ok:?}");
+        assert!(r.diagnostics.is_empty(), "{ok:?}");
+    }
+    for bad in [
+        "feat: fix MYJIRA-123",
+        "feat: fix JIRA-abc",
+        "feat: fix JIRA-",
+        "feat: fix jira-123",
+        "feat: fix foo#42",
+        "feat: no ticket here",
+    ] {
+        let r = check_message(bad, &p_ticket);
+        assert_eq!(r.status, Status::Invalid, "{bad:?}");
+        assert_eq!(r.diagnostics.len(), 1, "{bad:?}");
+        assert_eq!(r.diagnostics[0].code, "commit.ticket.missing");
+        assert_eq!(r.diagnostics[0].severity, Severity::Error);
+    }
+
+    // forbidden-title-words (default Error, ASCII case-insensitive whole-word, exact Unicode spans)
+    let p_forbid = prepare_policy(Some(
+        "[commit]\nversion=1\nforbidden-title-words=['WIP', 'TODO']\n",
+    ))
+    .unwrap();
+    for ok in ["feat: swipe left", "feat: wip2 feature", "feat: autotodo"] {
+        let r = check_message(ok, &p_forbid);
+        assert_eq!(r.status, Status::Valid, "{ok:?}");
+        assert!(r.diagnostics.is_empty(), "{ok:?}");
+    }
+    // Turkish dotted İ (2 UTF-8 bytes) expands to 3 bytes under str::to_lowercase(); span must stay exact.
+    let unicode_title = "feat: İ wip-1 TODO";
+    let r = check_message(unicode_title, &p_forbid);
+    assert_eq!(r.status, Status::Invalid);
+    assert_eq!(r.diagnostics.len(), 2);
+    assert_eq!(r.diagnostics[0].code, "commit.title.forbidden_word");
+    assert_eq!(r.diagnostics[0].severity, Severity::Error);
+    let s0 = r.diagnostics[0].span.as_ref().unwrap();
+    assert_eq!(&unicode_title[s0.start..s0.end], "wip");
+    let s1 = r.diagnostics[1].span.as_ref().unwrap();
+    assert_eq!(&unicode_title[s1.start..s1.end], "TODO");
+
+    // require-scope = true (default Error)
+    let p_scope = prepare_policy(Some("[commit]\nversion=1\nrequire-scope=true\n")).unwrap();
+    assert!(
+        check_message("feat(cli): add", &p_scope)
+            .diagnostics
+            .is_empty()
+    );
+    let no_scope = "feat: add";
+    let r = check_message(no_scope, &p_scope);
+    assert_eq!(r.status, Status::Invalid);
+    assert_eq!(r.diagnostics.len(), 1);
+    assert_eq!(r.diagnostics[0].code, "commit.scope.missing");
+    assert_eq!(r.diagnostics[0].severity, Severity::Error);
+    assert_eq!(r.diagnostics[0].span, Some(Span { start: 4, end: 4 }));
+}
+
+#[test]
+fn textual_rules_interactions_saturation_and_strip_comments() {
+    let full_cfg = "\
+[commit]
+version = 1
+subject-case = 'lowercase'
+forbid-trailing-period = true
+min-title-length = 10
+max-body-line-length = 10
+min-body-length = 5
+require-signed-off-by = true
+require-ticket-prefixes = ['JIRA-']
+forbidden-title-words = ['WIP']
+require-scope = true
+";
+    let p = prepare_policy(Some(full_cfg)).unwrap();
+
+    // commit.header.invalid skips subject-case, forbid-trailing-period, and require-scope.
+    let r = check_message(
+        "Bad header.\n\nbody line ok\n\nJIRA-1\n\nSigned-off-by: Alice\n",
+        &p,
+    );
+    assert_eq!(r.status, Status::Invalid);
+    let codes: Vec<&str> = r.diagnostics.iter().map(|d| d.code).collect();
+    assert!(codes.contains(&"commit.header.invalid"));
+    assert!(!codes.contains(&"commit.description.case"));
+    assert!(!codes.contains(&"commit.description.trailing_period"));
+    assert!(!codes.contains(&"commit.scope.missing"));
+
+    // Temporary commit with warning severity preserves early return (9 textual rules skipped).
+    let p_temp_warn = prepare_policy(Some(&format!(
+        "{full_cfg}[commit.severity]\n'commit.temporary.not_allowed' = 'warning'\n"
+    )))
+    .unwrap();
+    let r = check_message("fixup! WIP", &p_temp_warn);
+    assert_eq!(r.status, Status::Valid);
+    assert_eq!(r.diagnostics.len(), 1);
+    assert_eq!(r.diagnostics[0].code, "commit.temporary.not_allowed");
+    assert_eq!(r.diagnostics[0].severity, Severity::Warning);
+
+    // 20 max-body-line-length warnings NEVER mask post-loop governance errors or footer/ticket tracking.
+    let p_sat = prepare_policy(Some(
+        "[commit]\nversion=1\nmax-body-line-length=10\nrequire-signed-off-by=true\nrequire-ticket-prefixes=['JIRA-']\n",
+    ))
+    .unwrap();
+    let mut long_body = String::from("feat: add search\n\n");
+    for _ in 0..25 {
+        long_body.push_str("this line is definitely longer than ten\n");
+    }
+    let r = check_message(&long_body, &p_sat);
+    assert_eq!(r.status, Status::Invalid);
+    assert_eq!(r.diagnostics.len(), DIAGNOSTIC_LIMIT);
+    assert!(!r.diagnostics_complete);
+    assert!(
+        r.diagnostics
+            .iter()
+            .any(|d| d.code == "commit.footer.signed_off_by_missing"
+                && d.severity == Severity::Error)
+    );
+    assert!(
+        r.diagnostics
+            .iter()
+            .any(|d| d.code == "commit.ticket.missing" && d.severity == Severity::Error)
+    );
+
+    // Same 25 long lines, but with valid ticket and DCO footer after line 25 -> Valid (warnings only).
+    let mut long_body_ok = long_body;
+    long_body_ok.push_str("\nJIRA-42\n\nSigned-off-by: Alice <alice@example.com>\n");
+    let r = check_message(&long_body_ok, &p_sat);
+    assert_eq!(r.status, Status::Valid);
+    assert_eq!(r.diagnostics.len(), DIAGNOSTIC_LIMIT);
+    assert!(
+        r.diagnostics
+            .iter()
+            .all(|d| d.code == "commit.body.line_too_long" && d.severity == Severity::Warning)
+    );
+
+    // 20 max-body-line-length warnings NEVER mask post-loop min-body-length warning.
+    let p_min_body_sat = prepare_policy(Some(
+        "[commit]\nversion=1\nmax-body-line-length=1\nmin-body-length=100\n",
+    ))
+    .unwrap();
+    let short_many_lines = format!("feat: x\n\n{}", "xx\n".repeat(20));
+    let r = check_message(&short_many_lines, &p_min_body_sat);
+    assert_eq!(r.status, Status::Valid);
+    assert_eq!(r.diagnostics.len(), DIAGNOSTIC_LIMIT);
+    assert!(!r.diagnostics_complete);
+    assert!(
+        r.diagnostics
+            .iter()
+            .any(|d| d.code == "commit.body.too_short" && d.severity == Severity::Warning)
+    );
+    assert_eq!(
+        r.diagnostics
+            .iter()
+            .filter(|d| d.code == "commit.body.line_too_long" && d.severity == Severity::Warning)
+            .count(),
+        DIAGNOSTIC_LIMIT - 1
+    );
+
+    // Post-loop governance error evicts a repeated line-length warning before commit.body.too_short.
+    let p_min_body_and_dco = prepare_policy(Some(
+        "[commit]\nversion=1\nmax-body-line-length=1\nmin-body-length=100\nrequire-signed-off-by=true\n",
+    ))
+    .unwrap();
+    let r = check_message(&short_many_lines, &p_min_body_and_dco);
+    assert_eq!(r.status, Status::Invalid);
+    assert_eq!(r.diagnostics.len(), DIAGNOSTIC_LIMIT);
+    assert!(!r.diagnostics_complete);
+    assert!(
+        r.diagnostics
+            .iter()
+            .any(|d| d.code == "commit.body.too_short" && d.severity == Severity::Warning)
+    );
+    assert!(r.diagnostics.iter().any(|d| {
+        d.code == "commit.footer.signed_off_by_missing" && d.severity == Severity::Error
+    }));
+    assert_eq!(
+        r.diagnostics
+            .iter()
+            .filter(|d| d.code == "commit.body.line_too_long" && d.severity == Severity::Warning)
+            .count(),
+        DIAGNOSTIC_LIMIT - 2
+    );
+
+    // Disabled ("off") pattern and body rules skip scanning and emit no diagnostics, even on large inputs.
+    let patterns = (0..64)
+        .map(|i| format!("'{}{i:02}'", "!".repeat(126)))
+        .collect::<Vec<_>>()
+        .join(",");
+    let p_off = prepare_policy(Some(&format!(
+        "[commit]\nversion=1\n\
+         max-body-line-length=1\n\
+         min-body-length=100\n\
+         require-signed-off-by=true\n\
+         require-ticket-prefixes=[{patterns}]\n\
+         forbidden-title-words=[{patterns}]\n\
+         [commit.severity]\n\
+         'commit.body.line_too_long'='off'\n\
+         'commit.body.too_short'='off'\n\
+         'commit.footer.signed_off_by_missing'='off'\n\
+         'commit.ticket.missing'='off'\n\
+         'commit.title.forbidden_word'='off'\n"
+    )))
+    .unwrap();
+    let mut big_msg = String::from("feat: ");
+    big_msg.push_str(&"!".repeat(100_000));
+    big_msg.push_str("\n\n");
+    big_msg.push_str(&"!".repeat(100_000));
+    let r = check_message(&big_msg, &p_off);
+    assert_eq!(r.status, Status::Valid);
+    assert!(r.diagnostics.is_empty());
+
+    // Composition with strip-comments: comments cannot satisfy governance rules, spans stay original.
+    let p_strip = prepare_policy(Some(&format!("{full_cfg}strip-comments = true\n"))).unwrap();
+    let commented = "# JIRA-1\n# Signed-off-by: Alice\n\nfeat: WIP Add.\n# ------------------------ >8 ------------------------\ndiff --git a/a b/a\n";
+    let r = check_message(commented, &p_strip);
+    assert_eq!(r.status, Status::Invalid);
+    for diag in &r.diagnostics {
+        let span = diag.span.as_ref().unwrap();
+        assert!(span.start <= span.end && span.end <= commented.len());
+        assert!(commented.is_char_boundary(span.start));
+        assert!(commented.is_char_boundary(span.end));
+    }
+    let codes: Vec<&str> = r.diagnostics.iter().map(|d| d.code).collect();
+    assert!(codes.contains(&"commit.scope.missing"));
+    assert!(codes.contains(&"commit.description.case"));
+    assert!(codes.contains(&"commit.description.trailing_period"));
+    assert!(codes.contains(&"commit.title.forbidden_word"));
+    assert!(codes.contains(&"commit.footer.signed_off_by_missing"));
+    assert!(codes.contains(&"commit.ticket.missing"));
+    assert!(codes.contains(&"commit.body.too_short"));
+}
+
+#[test]
+fn textual_rules_config_validation() {
+    // min-title-length > max-title-length -> config.value.invalid
+    let r = prepare_policy(Some(
+        "[commit]\nversion=1\nmin-title-length=20\nmax-title-length=10\n",
+    ))
+    .unwrap_err();
+    assert_eq!(r.status, Status::Error);
+    assert_eq!(r.diagnostics[0].code, "config.value.invalid");
+    assert_eq!(
+        r.diagnostics[0].field,
+        Some(vec![
+            Field::Key("commit".into()),
+            Field::Key("min-title-length".into()),
+        ])
+    );
+    assert!(r.diagnostics[0].span.is_some());
+
+    // Equal min and max is allowed.
+    assert!(
+        prepare_policy(Some(
+            "[commit]\nversion=1\nmin-title-length=10\nmax-title-length=10\n"
+        ))
+        .is_ok()
+    );
+
+    // Invalid types and values for all new scalar keys.
+    for (cfg, key) in [
+        (
+            "[commit]\nversion=1\nsubject-case='uppercase'\n",
+            "subject-case",
+        ),
+        ("[commit]\nversion=1\nsubject-case=true\n", "subject-case"),
+        (
+            "[commit]\nversion=1\nforbid-trailing-period='yes'\n",
+            "forbid-trailing-period",
+        ),
+        (
+            "[commit]\nversion=1\nrequire-signed-off-by=1\n",
+            "require-signed-off-by",
+        ),
+        (
+            "[commit]\nversion=1\nrequire-scope='true'\n",
+            "require-scope",
+        ),
+        (
+            "[commit]\nversion=1\nmin-title-length=0\n",
+            "min-title-length",
+        ),
+        (
+            "[commit]\nversion=1\nmin-title-length=-1\n",
+            "min-title-length",
+        ),
+        (
+            "[commit]\nversion=1\nmax-body-line-length=0\n",
+            "max-body-line-length",
+        ),
+        (
+            "[commit]\nversion=1\nmin-body-length=0\n",
+            "min-body-length",
+        ),
+        (
+            "[commit]\nversion=1\nmin-body-length='5'\n",
+            "min-body-length",
+        ),
+    ] {
+        let r = prepare_policy(Some(cfg)).unwrap_err();
+        assert_eq!(r.diagnostics[0].code, "config.value.invalid", "{cfg}");
+        assert_eq!(
+            r.diagnostics[0].field,
+            Some(vec![Field::Key("commit".into()), Field::Key(key.into())]),
+            "{cfg}"
+        );
+    }
+
+    // Pattern-list bounds enforced on require-ticket-prefixes and forbidden-title-words.
+    for key in ["require-ticket-prefixes", "forbidden-title-words"] {
+        let over_64 = format!(
+            "[commit]\nversion=1\n{key}=[{}]\n",
+            (0..65)
+                .map(|i| format!("'x{i}'"))
+                .collect::<Vec<_>>()
+                .join(",")
+        );
+        for bad in [
+            format!("[commit]\nversion=1\n{key}=[]\n"),
+            over_64,
+            format!("[commit]\nversion=1\n{key}=['{}']\n", "a".repeat(129)),
+            format!("[commit]\nversion=1\n{key}=['dup', 'dup']\n"),
+            format!("[commit]\nversion=1\n{key}=[\"a\\nb\"]\n"),
+        ] {
+            let r = prepare_policy(Some(&bad)).unwrap_err();
+            assert_eq!(r.diagnostics[0].code, "config.value.invalid", "{bad}");
+        }
+    }
+
+    // Spec rules remain non-tunable in [commit.severity].
+    for spec_code in [
+        "commit.header.invalid",
+        "commit.type.case",
+        "commit.body.invalid",
+        "commit.footer.invalid",
+    ] {
+        let cfg = format!("[commit]\nversion=1\n[commit.severity]\n'{spec_code}'='warning'\n");
+        let r = prepare_policy(Some(&cfg)).unwrap_err();
+        assert_eq!(r.diagnostics[0].code, "config.key.unknown", "{spec_code}");
+    }
+}
