@@ -191,4 +191,49 @@ proptest! {
             Status::Invalid | Status::Error => prop_assert!(has_error),
         }
     }
+
+    #[test]
+    fn ignore_prefixes_respects_invariants_and_precedence(
+        prefix in prop_oneof![
+            Just("Bump "),
+            Just("Release "),
+            Just("fixup!"),
+            Just("Merge "),
+            Just("Revert "),
+        ],
+        tail in "[^\0\r]{0,128}",
+        use_prefix in any::<bool>(),
+    ) {
+        let cfg = "[commit]\nversion = 1\nignore-prefixes = [\"Bump \", \"Release \", \"fixup!\", \"Merge \", \"Revert \"]\n";
+        let policy = prepare_policy(Some(cfg)).expect("ignore-prefixes policy is valid");
+        let input = if use_prefix {
+            format!("{prefix}{tail}")
+        } else {
+            tail
+        };
+        let result = check_message(&input, &policy);
+
+        prop_assert!(result.diagnostics.len() <= DIAGNOSTIC_LIMIT);
+        for diag in &result.diagnostics {
+            prop_assert!(diag.message.chars().count() <= DIAGNOSTIC_TEXT_LIMIT);
+            if let Some(span) = &diag.span {
+                prop_assert!(span.start <= span.end && span.end <= input.len());
+                prop_assert!(input.is_char_boundary(span.start));
+                prop_assert!(input.is_char_boundary(span.end));
+            }
+        }
+
+        if use_prefix {
+            prop_assert_eq!(result.status, Status::Ignored);
+            prop_assert!(result.diagnostics.is_empty());
+            prop_assert!(result.diagnostics_complete);
+            prop_assert!(matches!(
+                result.reason,
+                Some("prefix" | "merge.git" | "merge.github" | "revert.git")
+            ));
+            if !matches!(prefix, "Merge " | "Revert ") {
+                prop_assert_eq!(result.reason, Some("prefix"));
+            }
+        }
+    }
 }

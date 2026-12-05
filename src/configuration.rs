@@ -5,6 +5,68 @@ use crate::{
 use std::collections::HashSet;
 use toml::de::{DeTable, DeValue};
 
+const PATTERN_LIST_LIMIT: usize = 64;
+const PATTERN_BYTE_LIMIT: usize = 128;
+
+fn parse_pattern_list(
+    name: &str,
+    value: &toml::Spanned<DeValue<'_>>,
+    ds: &mut Diagnostics,
+) -> Vec<String> {
+    let span = value.span();
+    let Some(array) = value.get_ref().as_array() else {
+        ds.push(
+            Diagnostic::new(
+                "config.value.invalid",
+                "Invalid value for this configuration field.",
+                Source::Configuration,
+            )
+            .field(name, None)
+            .at(span.start, span.end),
+        );
+        return Vec::new();
+    };
+    if array.is_empty() || array.len() > PATTERN_LIST_LIMIT {
+        ds.push(
+            Diagnostic::new(
+                "config.value.invalid",
+                "Expected a nonempty array of at most 64 entries.",
+                Source::Configuration,
+            )
+            .field(name, None)
+            .at(span.start, span.end),
+        );
+        return Vec::new();
+    }
+    let mut seen = HashSet::new();
+    let mut values = Vec::with_capacity(array.len());
+    for (index, item) in array.iter().enumerate() {
+        if ds.full() {
+            break;
+        }
+        if let Some(text) = item.get_ref().as_str()
+            && !text.is_empty()
+            && text.len() <= PATTERN_BYTE_LIMIT
+            && !text.chars().any(char::is_control)
+            && seen.insert(text)
+        {
+            values.push(text.to_owned());
+        } else {
+            let s = item.span();
+            ds.push(
+                Diagnostic::new(
+                    "config.value.invalid",
+                    "Expected a unique nonempty string up to 128 bytes without control characters.",
+                    Source::Configuration,
+                )
+                .field(name, Some(index))
+                .at(s.start, s.end),
+            );
+        }
+    }
+    values
+}
+
 /// Prepare rules from TOML in memory, or defaults. Never reads files.
 ///
 /// # Errors
@@ -19,6 +81,7 @@ pub fn prepare_policy(input: Option<&str>) -> Result<Policy, CheckResult> {
         max_title_length: None,
         ignore_merges: true,
         ignore_reverts: true,
+        ignore_prefixes: Vec::new(),
         strip_comments: false,
         levels: [Level::Error; TUNABLE_CODES.len()],
         summary: ConfigurationSummary {
@@ -187,6 +250,9 @@ pub fn prepare_policy(input: Option<&str>) -> Result<Policy, CheckResult> {
                 } else {
                     ds.push(bad());
                 }
+            }
+            "ignore-prefixes" => {
+                p.ignore_prefixes = parse_pattern_list(name, value, &mut ds);
             }
             "ignore-merges" | "ignore-reverts" | "strip-comments" => {
                 if let Some(b) = v.as_bool() {

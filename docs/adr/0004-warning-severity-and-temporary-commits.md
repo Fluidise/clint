@@ -90,9 +90,9 @@ L'invariant « `valid` ⇒ `diagnostics` vide » disparaît : un consommateur qu
 | Mots interdits dans le titre (`WIP`, `TODO`…) | `gitlint`, `committed` | `error` |
 | Scope obligatoire | `commitlint` | `error` |
 | Corps obligatoire / longueur min du corps | `gitlint`, `conform`, `commitlint` | `warning` |
-| Patterns d'ignore par **préfixe littéral** de titre (commits de bots : Renovate, Dependabot) | `commitlint`, `gitlint` | — (`status: ignored`) |
+| Patterns d'ignore par **préfixe littéral** de titre (`ignore-prefixes`, sensible à la casse, ex. commits de bots Renovate, Dependabot) | `commitlint`, `gitlint` | — (`status: ignored`, `reason: "prefix"`) |
 
-Chaque règle est désactivée tant que sa clé n'est pas configurée, émet un code stable et un `span` précis, et respecte les bornes existantes (1 MiB en entrée, 256 KiB en sortie, 20 diagnostics).
+Chaque règle est désactivée tant que sa clé n'est pas configurée, émet un code stable et un `span` précis, et respecte les bornes existantes (1 MiB en entrée, 256 KiB en sortie, 20 diagnostics). Les listes de motifs (`ignore-prefixes`, et les futures listes de mots ou de préfixes de tickets) sont bornées à **64 entrées uniques non vides d'au plus 128 octets chacune**, sans caractère de contrôle (`\n`, `\r`, etc.). Après le `strip-comments` optionnel, les exemptions sont évaluées dans l'ordre exact : `ignore-merges` / `ignore-reverts` → `ignore-prefixes` → commits temporaires (`fixup!`, `squash!`, `amend!`).
 
 ### 4.2 Non-goals ajoutés
 

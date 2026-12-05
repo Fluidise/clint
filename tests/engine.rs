@@ -649,3 +649,192 @@ fn strip_comments_footers_merges_reverts_and_raw_limits() {
     valid_newlines.push_str(&"\n".repeat(INPUT_LIMIT - valid_newlines.len()));
     assert_eq!(check_message(&valid_newlines, &p).status, Status::Valid);
 }
+
+#[test]
+fn ignore_prefixes_matching_case_sensitivity_utf8_precedence_and_strip_comments() {
+    let p = prepare_policy(Some(
+        "[commit]\nversion=1\nignore-prefixes=['Bump ', '🚀 release: ', 'Merge ', 'Revert ', 'fixup!', 'squash!', 'amend!']\n",
+    ))
+    .unwrap();
+
+    // Matching prefix returns Ignored with reason "prefix", empty diagnostics, complete, exit 0.
+    for msg in [
+        "Bump serde from 1.0 to 1.1\n\nopaque body\n",
+        "🚀 release: v1.0.0",
+    ] {
+        let r = check_message(msg, &p);
+        assert_eq!(r.status, Status::Ignored, "{msg:?}");
+        assert_eq!(r.reason, Some("prefix"), "{msg:?}");
+        assert!(r.diagnostics.is_empty());
+        assert!(r.diagnostics_complete);
+        assert_eq!(r.status.exit_code(), 0);
+    }
+
+    // Non-matching prefix and case-sensitivity (exact case-sensitive match).
+    for msg in [
+        "bump serde from 1.0 to 1.1",
+        "BUMP serde from 1.0 to 1.1",
+        "release: v1.0.0",
+        "other non-conventional title",
+    ] {
+        let r = check_message(msg, &p);
+        assert_eq!(r.status, Status::Invalid, "{msg:?}");
+        assert_eq!(r.reason, None, "{msg:?}");
+    }
+    assert_eq!(
+        check_message("feat: normal commit", &p).status,
+        Status::Valid
+    );
+
+    // Precedence 1: ignore-merges / ignore-reverts win over ignore-prefixes.
+    let merge_git = check_message("Merge branch 'main'", &p);
+    assert_eq!(merge_git.status, Status::Ignored);
+    assert_eq!(merge_git.reason, Some("merge.git"));
+
+    let merge_gh = check_message("Merge pull request #42 from owner/branch", &p);
+    assert_eq!(merge_gh.status, Status::Ignored);
+    assert_eq!(merge_gh.reason, Some("merge.github"));
+
+    let revert = format!(
+        "Revert \"feat: a\"\n\nThis reverts commit {}.",
+        "a".repeat(40)
+    );
+    let revert_res = check_message(&revert, &p);
+    assert_eq!(revert_res.status, Status::Ignored);
+    assert_eq!(revert_res.reason, Some("revert.git"));
+
+    // Non-matching revert body still falls through to ignore-prefixes.
+    let partial_revert = check_message("Revert \"feat: a\"", &p);
+    assert_eq!(partial_revert.status, Status::Ignored);
+    assert_eq!(partial_revert.reason, Some("prefix"));
+
+    // With ignore-merges/ignore-reverts disabled, ignore-prefixes takes over.
+    let p_no_merges_reverts = prepare_policy(Some(
+        "[commit]\nversion=1\nignore-merges=false\nignore-reverts=false\nignore-prefixes=['Merge ', 'Revert ']\n",
+    ))
+    .unwrap();
+    assert_eq!(
+        check_message("Merge branch 'main'", &p_no_merges_reverts).reason,
+        Some("prefix")
+    );
+    assert_eq!(
+        check_message(&revert, &p_no_merges_reverts).reason,
+        Some("prefix")
+    );
+
+    // Precedence 2: ignore-prefixes wins over temporary commits (fixup!/squash!/amend!).
+    for temp in [
+        "fixup! feat: add search",
+        "squash! feat: add search",
+        "amend! feat: add search",
+    ] {
+        let r = check_message(temp, &p);
+        assert_eq!(r.status, Status::Ignored, "{temp}");
+        assert_eq!(r.reason, Some("prefix"), "{temp}");
+        assert!(r.diagnostics.is_empty());
+    }
+
+    // Interaction with strip-comments: comments and leading blank lines are stripped before matching.
+    let verbose_bot = "# leading comment\n\nBump serde to 1.1\n# ------------------------ >8 ------------------------\ndiff --git a/a b/a\n";
+    assert_eq!(check_message(verbose_bot, &p).status, Status::Invalid);
+    let r = check_message(verbose_bot, &p.with_strip_comments());
+    assert_eq!(r.status, Status::Ignored);
+    assert_eq!(r.reason, Some("prefix"));
+    assert!(r.diagnostics.is_empty());
+}
+
+#[test]
+fn ignore_prefixes_config_validation_and_bounds() {
+    // Array-level errors: non-array, empty array, > 64 entries.
+    let over_limit = format!(
+        "[commit]\nversion=1\nignore-prefixes=[{}]\n",
+        (0..65)
+            .map(|i| format!("'p{i}'"))
+            .collect::<Vec<_>>()
+            .join(",")
+    );
+    for bad in [
+        "[commit]\nversion=1\nignore-prefixes='Bump '\n",
+        "[commit]\nversion=1\nignore-prefixes=true\n",
+        "[commit]\nversion=1\nignore-prefixes=1\n",
+        "[commit]\nversion=1\nignore-prefixes=[]\n",
+        over_limit.as_str(),
+    ] {
+        let r = prepare_policy(Some(bad)).unwrap_err();
+        assert_eq!(r.status, Status::Error, "{bad}");
+        assert_eq!(r.diagnostics.len(), 1, "{bad}");
+        assert_eq!(r.diagnostics[0].code, "config.value.invalid");
+        assert_eq!(
+            r.diagnostics[0].field,
+            Some(vec![
+                Field::Key("commit".into()),
+                Field::Key("ignore-prefixes".into()),
+            ])
+        );
+        assert!(r.diagnostics[0].span.is_some());
+    }
+
+    // Entry-level errors: empty string, duplicate, non-string, control chars (\n, \r, \t, \0, DEL), > 128 bytes.
+    let over_128_ascii = format!(
+        "[commit]\nversion=1\nignore-prefixes=['{}']\n",
+        "a".repeat(129)
+    );
+    let over_128_utf8 = format!(
+        "[commit]\nversion=1\nignore-prefixes=['{}a']\n",
+        "é".repeat(64)
+    );
+    for (bad, expected_index) in [
+        ("[commit]\nversion=1\nignore-prefixes=['']\n", 0),
+        (
+            "[commit]\nversion=1\nignore-prefixes=['Bump ', 'Bump ']\n",
+            1,
+        ),
+        ("[commit]\nversion=1\nignore-prefixes=[123]\n", 0),
+        ("[commit]\nversion=1\nignore-prefixes=[\"a\\nb\"]\n", 0),
+        ("[commit]\nversion=1\nignore-prefixes=[\"a\\rb\"]\n", 0),
+        ("[commit]\nversion=1\nignore-prefixes=[\"a\\tb\"]\n", 0),
+        ("[commit]\nversion=1\nignore-prefixes=[\"a\\u0000b\"]\n", 0),
+        ("[commit]\nversion=1\nignore-prefixes=[\"a\\u007fb\"]\n", 0),
+        (over_128_ascii.as_str(), 0),
+        (over_128_utf8.as_str(), 0),
+    ] {
+        let r = prepare_policy(Some(bad)).unwrap_err();
+        assert_eq!(r.status, Status::Error, "{bad}");
+        assert_eq!(r.diagnostics[0].code, "config.value.invalid", "{bad}");
+        assert_eq!(
+            r.diagnostics[0].field,
+            Some(vec![
+                Field::Key("commit".into()),
+                Field::Key("ignore-prefixes".into()),
+                Field::Index(expected_index),
+            ]),
+            "{bad}"
+        );
+        assert!(r.diagnostics[0].span.is_some(), "{bad}");
+    }
+
+    // Exact boundary values are accepted: 64 entries and 128 bytes (ASCII and UTF-8).
+    let at_64 = format!(
+        "[commit]\nversion=1\nignore-prefixes=[{}]\n",
+        (0..64)
+            .map(|i| format!("'p{i}'"))
+            .collect::<Vec<_>>()
+            .join(",")
+    );
+    let p64 = prepare_policy(Some(&at_64)).unwrap();
+    assert_eq!(check_message("p63: anything", &p64).reason, Some("prefix"));
+
+    let ascii_128 = "a".repeat(128);
+    let utf8_128 = "é".repeat(64);
+    assert_eq!(utf8_128.len(), 128);
+    let at_128 = format!("[commit]\nversion=1\nignore-prefixes=['{ascii_128}', '{utf8_128}']\n");
+    let p128 = prepare_policy(Some(&at_128)).unwrap();
+    assert_eq!(
+        check_message(&format!("{ascii_128} tail"), &p128).reason,
+        Some("prefix")
+    );
+    assert_eq!(
+        check_message(&format!("{utf8_128} tail"), &p128).reason,
+        Some("prefix")
+    );
+}
