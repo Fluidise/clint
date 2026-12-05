@@ -26,6 +26,79 @@ TARGETS = {
     "x86_64-pc-windows-msvc": ("Windows", "amd64"),
 }
 MAX_ARCHIVE_BYTES = 128 * 1024 * 1024
+LEGACY_UNSIGNED_POLICY = "unsigned"
+SLSA_UNSIGNED_POLICY = "unsigned-with-slsa-attestation"
+GITHUB_RELEASE_BASE_URL = "https://github.com/Fluidise/clint/releases/download"
+
+
+def parse_release_version(version):
+    match = re.fullmatch(r"([0-9]+)\.([0-9]+)\.([0-9]+)", version)
+    if not match:
+        return None
+    return tuple(int(part) for part in match.groups())
+
+
+def signing_policy(version):
+    parsed = parse_release_version(version)
+    if parsed is None:
+        return "undecided"
+    if parsed == (0, 1, 0):
+        return LEGACY_UNSIGNED_POLICY
+    if parsed >= (0, 2, 0):
+        return SLSA_UNSIGNED_POLICY
+    return "undecided"
+
+
+def archive_root_name(version, target, source, dirty):
+    base = f"fluidise-clint-{version}-{target}"
+    return f"{base}-{source[:12]}-dirty" if dirty else base
+
+
+def third_party_notices(version, dirty):
+    policy = signing_policy(version)
+    eligible = policy != "undecided" and not dirty
+    if eligible:
+        header = "# Third-party notices\n\n"
+    else:
+        header = "# Candidate third-party notices\n\n"
+    body = (
+        "Cargo license texts, the installed Rust toolchain copyright inventory, "
+        "and the reviewed runtime notices in THIRD-PARTY/runtime/ are included as "
+        "a conservative superset, not a claim of exact linkage. "
+        "See PROVENANCE.json for package versions and the exact compiler.\n\n"
+    )
+    if policy == SLSA_UNSIGNED_POLICY:
+        policy_note = (
+            f"Publisher signing policy for {version}: no OS publisher signature or "
+            "Apple notarization. Official GitHub Release archives are accompanied "
+            "by SHA256SUMS and GitHub Artifact Attestations (SLSA Build Provenance, "
+            "verifiable with `gh attestation verify`).\n"
+        )
+    elif policy == LEGACY_UNSIGNED_POLICY:
+        policy_note = (
+            f"Publisher signing policy for {version}: no publisher signature or "
+            "Apple notarization. SHA-256 checksums establish integrity relative to "
+            "a trusted checksum, not publisher authenticity.\n"
+        )
+    else:
+        policy_note = (
+            "Publisher signing policy: undecided for this version. No OS publisher "
+            "signature or Apple notarization is provided.\n"
+        )
+    if eligible:
+        return (header + body + policy_note).encode()
+    reasons = []
+    if dirty:
+        reasons.append("working tree is dirty")
+    if policy == "undecided":
+        reasons.append("release signing policy and runtime/SDK review are not approved for this version")
+    blocker = (
+        "\nPUBLIC DISTRIBUTION BLOCKED: " + "; ".join(reasons) + ". "
+        "Resolve all applicable notices, signing policy, and redistribution "
+        "requirements before publication. Old rehearsal notices are not evidence "
+        "for this build.\n"
+    )
+    return (header + body + policy_note + blocker).encode()
 
 
 def run(*args, cwd=ROOT, **kwargs):
@@ -89,7 +162,7 @@ def runtime_notices(target, compiler):
     return files
 
 
-def notices(metadata, sysroot):
+def notices(metadata, sysroot, version="", dirty=True):
     files = {}
     packages = []
     resolved = {node["id"] for node in metadata["resolve"]["nodes"]}
@@ -126,20 +199,7 @@ def notices(metadata, sysroot):
         raise ValueError("missing Rust license texts; install the rust-docs component")
     for path in texts:
         files[f"THIRD-PARTY/rust/licenses/{path.name}"] = regular(path)
-    files["THIRD-PARTY-NOTICES.md"] = (
-        "# Candidate third-party notices\n\n"
-        "Cargo license texts and the installed Rust toolchain copyright inventory "
-        "are included as a conservative superset, not a claim of exact linkage. "
-        "See PROVENANCE.json for package versions and the exact compiler.\n\n"
-        "Publisher signing policy for 0.1.0: no publisher signature or Apple "
-        "notarization. SHA-256 checksums establish integrity relative to a trusted "
-        "checksum, not publisher authenticity.\n\n"
-        "PUBLIC DISTRIBUTION BLOCKED: platform runtime/SDK coverage has not been "
-        "established. Review musl/compiler runtime terms on Linux, Apple SDK/runtime "
-        "terms on macOS, and MSVC/UCRT redistribution on Windows. Resolve all "
-        "applicable notices and redistribution requirements before publication. "
-        "Old rehearsal notices are not evidence for this build.\n"
-    ).encode()
+    files["THIRD-PARTY-NOTICES.md"] = third_party_notices(version, dirty)
     return files, packages
 
 
@@ -244,13 +304,23 @@ def prepare(target, destination):
     binary_name = "fluidise-clint.exe" if "windows" in target else "fluidise-clint"
     binary = Path(metadata["target_directory"]) / target / "release" / binary_name
     smoke(binary, version)
-    files, packages = notices(metadata, Path(output("rustc", "--print", "sysroot")))
+    files, packages = notices(
+        metadata, Path(output("rustc", "--print", "sysroot")), version=version, dirty=dirty
+    )
     compiler = output("rustc", "-vV")
     files.update(runtime_notices(target, compiler))
     files[binary_name] = regular(binary)
     for name in ("LICENSE", "USAGE.md"):
         files[name] = regular(ROOT / name)
-    root_name = f"fluidise-clint-{version}-{target}-{source[:12]}" + ("-dirty" if dirty else "")
+    root_name = archive_root_name(version, target, source, dirty)
+    policy = signing_policy(version)
+    eligible = policy != "undecided" and not dirty
+    blockers = (["working tree dirty"] if dirty else []) + (
+        [] if policy != "undecided" else [
+            "publisher signing policy",
+            "platform runtime/SDK license and redistribution review",
+        ]
+    )
     provenance = {
         "schema": 1, "version": version, "target": target, "source_commit": source,
         "working_tree_dirty": dirty, "archive_root": root_name,
@@ -258,12 +328,9 @@ def prepare(target, destination):
         "cargo_lock_sha256": digest(regular(ROOT / "Cargo.lock")),
         "rustc": compiler, "cargo": output("cargo", "--version"),
         "test_environment": platform.platform(), "packages": packages,
-        "publisher_signing_policy": "unsigned" if version == "0.1.0" else "undecided",
-        "public_distribution_ready": version == "0.1.0" and not dirty,
-        "publication_blockers": [] if (version == "0.1.0" and not dirty) else (
-            (["working tree dirty"] if dirty else [])
-            + ([] if version == "0.1.0" else ["publisher signing policy", "platform runtime/SDK license and redistribution review"])
-        ),
+        "publisher_signing_policy": policy,
+        "public_distribution_ready": eligible,
+        "publication_blockers": blockers,
     }
     files["PROVENANCE.json"] = (json.dumps(provenance, indent=2, sort_keys=True) + "\n").encode()
     files["FILES.sha256"] = "".join(f"{digest(data)}  {name}\n" for name, data in sorted(files.items())).encode()
@@ -282,6 +349,9 @@ def verify_release(directory, tag, source):
     version = manifest["package"]["version"]
     if tag != f"v{version}" or not re.fullmatch(r"[0-9a-f]{40}", source):
         raise ValueError("release tag/source identity mismatch")
+    expected_policy = signing_policy(version)
+    if expected_policy == "undecided":
+        raise ValueError("release signing policy has not been approved")
     targets = set()
     archives = sorted([*directory.glob("*.tar.gz"), *directory.glob("*.zip")])
     for archive in archives:
@@ -297,10 +367,84 @@ def verify_release(directory, tag, source):
         if (provenance.get("public_distribution_ready") is not True
                 or provenance.get("publication_blockers") != []):
             raise ValueError("public distribution blocked: unresolved publication requirements")
-        if version != "0.1.0" or provenance.get("publisher_signing_policy") != "unsigned":
+        if provenance.get("publisher_signing_policy") != expected_policy:
             raise ValueError("release signing policy has not been approved")
+        expected_root = archive_root_name(version, target, source, False)
+        expected_name = expected_root + (".zip" if "windows" in target else ".tar.gz")
+        if provenance.get("archive_root") != expected_root or archive.name != expected_name:
+            raise ValueError("release archive name mismatch")
     if targets != set(TARGETS):
         raise ValueError("release requires exactly the five supported targets")
+
+
+def parse_checksums(text):
+    entries = {}
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        match = re.fullmatch(r"([0-9a-f]{64})  (\S+)", line)
+        if not match:
+            raise ValueError(f"malformed checksum line: {raw}")
+        checksum, filename = match.groups()
+        if filename in entries:
+            raise ValueError(f"duplicate checksum entry: {filename}")
+        entries[filename] = checksum
+    if not entries:
+        raise ValueError("empty checksums file")
+    return entries
+
+
+def render_homebrew_formula(version, checksums):
+    if parse_release_version(version) is None:
+        raise ValueError(f"invalid release version: {version}")
+    arm64_name = f"fluidise-clint-{version}-aarch64-apple-darwin.tar.gz"
+    intel_name = f"fluidise-clint-{version}-x86_64-apple-darwin.tar.gz"
+    missing = [name for name in (arm64_name, intel_name) if name not in checksums]
+    if missing:
+        raise ValueError(f"missing macOS archive checksums: {', '.join(missing)}")
+    base_url = f"{GITHUB_RELEASE_BASE_URL}/v{version}"
+    return (
+        'require "json"\n'
+        "\n"
+        "class FluidiseClint < Formula\n"
+        '  desc "Agent-first standalone commit message linter"\n'
+        '  homepage "https://github.com/Fluidise/clint"\n'
+        f'  version "{version}"\n'
+        '  license "MIT"\n'
+        "  depends_on :macos\n"
+        "\n"
+        "  on_macos do\n"
+        "    on_arm do\n"
+        f'      url "{base_url}/{arm64_name}"\n'
+        f'      sha256 "{checksums[arm64_name]}"\n'
+        "    end\n"
+        "    on_intel do\n"
+        f'      url "{base_url}/{intel_name}"\n'
+        f'      sha256 "{checksums[intel_name]}"\n'
+        "    end\n"
+        "  end\n"
+        "\n"
+        "  def install\n"
+        '    bin.install "fluidise-clint"\n'
+        '    pkgshare.install "LICENSE", "USAGE.md", "THIRD-PARTY", "THIRD-PARTY-NOTICES.md"\n'
+        "  end\n"
+        "\n"
+        "  test do\n"
+        '    valid = JSON.parse(pipe_output("#{bin}/fluidise-clint --stdin --defaults", "feat: package test\\n", 0))\n'
+        '    assert_equal "valid", valid.fetch("status")\n'
+        '    invalid = JSON.parse(pipe_output("#{bin}/fluidise-clint --stdin --defaults", "wrong\\n", 1))\n'
+        '    assert_equal "invalid", invalid.fetch("status")\n'
+        "  end\n"
+        "end\n"
+    )
+
+
+def homebrew_formula(version, checksums_path, output_path):
+    checksums = parse_checksums(regular(checksums_path).decode("utf-8"))
+    rendered = render_homebrew_formula(version, checksums)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    output_path.write_text(rendered, encoding="utf-8", newline="\n")
 
 
 def homebrew(distribution, reference, destination):
@@ -318,7 +462,7 @@ def homebrew(distribution, reference, destination):
     recipe = regular(reference).decode()
     # Adapt only candidate identity and the approved explicit-defaults CLI migration.
     for pattern, replacement, count in [
-        (r'#\{bin\}/fluidise-clint --stdin"', '#{bin}/fluidise-clint --stdin --defaults"', 2),
+        (r'#\{bin\}/fluidise-clint --stdin(?: --defaults)?"', '#{bin}/fluidise-clint --stdin --defaults"', 2),
         (r'^  version "[^"]+"$', f'  version "{provenance["version"]}"', 1),
         (r'^      url "[^"]+"$', f'      url "{archive.as_uri()}"', 2),
         (r'^      sha256 "[0-9a-f]{64}"$', f'      sha256 "{digest(regular(archive))}"', 2),
@@ -355,6 +499,10 @@ def main():
     brew.add_argument("--distribution", type=Path, required=True)
     brew.add_argument("--reference", type=Path, required=True)
     brew.add_argument("--output", type=Path, required=True)
+    formula = commands.add_parser("homebrew-formula")
+    formula.add_argument("--version", required=True)
+    formula.add_argument("--checksums", type=Path, required=True)
+    formula.add_argument("--output", type=Path, required=True)
     release = commands.add_parser("verify-release")
     release.add_argument("--distribution", type=Path, required=True)
     release.add_argument("--tag", required=True)
@@ -364,6 +512,8 @@ def main():
         prepare(args.target, args.output.resolve())
     elif args.command == "verify-release":
         verify_release(args.distribution.resolve(), args.tag, args.source)
+    elif args.command == "homebrew-formula":
+        homebrew_formula(args.version, args.checksums.resolve(), args.output.resolve())
     else:
         homebrew(args.distribution.resolve(), args.reference.resolve(), args.output.resolve())
 
