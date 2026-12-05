@@ -1,6 +1,6 @@
 # Fluidise Clint V1 — Local development and usage
 
-Standalone commit-message validation, designed for AI agents. JSON schema 1 is the default. The binary never installs hooks, changes a commit message, stages files or creates commits. Every validation requires an explicit policy selection; the linter does not execute Git or discover configuration files.
+Standalone commit-message validation, designed for AI agents. JSON schema 2 is the default. The binary never installs hooks, changes a commit message, stages files or creates commits. Every validation requires an explicit policy selection; the linter does not execute Git or discover configuration files.
 
 ## Local development
 
