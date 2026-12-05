@@ -39,6 +39,8 @@ jobs:
         id: source
         env:
           TAG: ${{ inputs.tag || github.ref_name }}
+          GITHUB_REF: ${{ github.ref }}
+          GITHUB_SHA: ${{ github.sha }}
         run: |
           python - <<'PYTHON'
           import os, re, subprocess, tomllib
@@ -46,6 +48,10 @@ jobs:
           if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag):
               raise SystemExit("Expected a stable vMAJOR.MINOR.PATCH tag")
           sha = subprocess.check_output(["git", "rev-parse", "--verify", f"refs/tags/{tag}^{{commit}}"], text=True).strip()
+          if os.environ["GITHUB_REF"] != f"refs/tags/{tag}" or os.environ["GITHUB_SHA"] != sha:
+              raise SystemExit(
+                  f"Workflow must run on refs/tags/{tag} ({sha}) so SLSA attestations match the release tag"
+              )
           manifest = subprocess.check_output(["git", "show", f"{sha}:Cargo.toml"], text=True)
           version = tomllib.loads(manifest)["package"]["version"]
           if tag != "v" + version:
@@ -210,14 +216,10 @@ jobs:
             --title "fluidise-clint $TAG" \
             --notes-file RELEASE_NOTES.md
 
-      - name: Upload consolidated checksums for downstream channels
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: clint-release-checksums
-          path: release-assets/SHA256SUMS
-          if-no-files-found: error
-          retention-days: 1
-
+  # Requires one-time crates.io bootstrap before first OIDC run:
+  # crates.io Trusted Publishing requires the crate to already exist on crates.io.
+  # Bootstrap once manually with a short-lived API token, configure Trusted Publishing
+  # for Fluidise/clint (.github/workflows/release.yml), then revoke the token.
   publish-crates-io:
     name: Publish crate to crates.io
     needs: [source, publish]
@@ -276,11 +278,17 @@ jobs:
         with:
           python-version: '3.15'
 
-      - name: Download release SHA256SUMS
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          name: clint-release-checksums
-          path: release-checksums
+      - name: Download SHA256SUMS from published GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.source.outputs.tag }}
+        run: |
+          rm -rf "$RUNNER_TEMP/release-checksums"
+          mkdir -p "$RUNNER_TEMP/release-checksums"
+          gh release download "$TAG" \
+            --repo "$GITHUB_REPOSITORY" \
+            --pattern SHA256SUMS \
+            --dir "$RUNNER_TEMP/release-checksums"
 
       - name: Checkout Fluidise/homebrew-tap
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -296,7 +304,7 @@ jobs:
         run: |
           python clint/scripts/distribution.py homebrew-formula \
             --version "$VERSION" \
-            --checksums release-checksums/SHA256SUMS \
+            --checksums "$RUNNER_TEMP/release-checksums/SHA256SUMS" \
             --output homebrew-tap/Formula/fluidise-clint.rb
 
       - name: Push branch and open or update PR on Fluidise/homebrew-tap
@@ -316,7 +324,12 @@ jobs:
           git checkout -B "$BRANCH"
           git add Formula/fluidise-clint.rb
           git commit -m "chore(homebrew): update fluidise-clint to ${TAG}"
-          git push --force-with-lease origin "HEAD:${BRANCH}"
+          remote_sha="$(git ls-remote --heads origin "refs/heads/${BRANCH}" | awk '{print $1}')"
+          if [ -n "$remote_sha" ]; then
+            git push --force-with-lease="refs/heads/${BRANCH}:${remote_sha}" origin "HEAD:${BRANCH}"
+          else
+            git push origin "HEAD:${BRANCH}"
+          fi
           existing_pr="$(gh pr list --repo Fluidise/homebrew-tap --head "$BRANCH" --state open --json number --jq '.[0].number // empty')"
           if [ -z "$existing_pr" ]; then
             gh pr create \

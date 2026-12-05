@@ -445,10 +445,19 @@ class ArchiveTests(unittest.TestCase):
         self.assertIn("publish-crates-io:", workflow)
         self.assertIn("rust-lang/crates-io-auth-action@", workflow)
         self.assertIn("cargo publish --locked", workflow)
+        self.assertNotIn("secrets.CARGO_REGISTRY_TOKEN", workflow)
         self.assertIn("publish-homebrew-pr:", workflow)
         self.assertIn("HOMEBREW_TAP_TOKEN", workflow)
         self.assertIn('if [ -z "$HOMEBREW_TAP_TOKEN" ]; then', workflow)
         self.assertIn("homebrew-formula", workflow)
+        # Guard against workflow_dispatch attesting a non-tag commit (e.g. main).
+        self.assertIn('if os.environ["GITHUB_REF"] != f"refs/tags/{tag}" or os.environ["GITHUB_SHA"] != sha:', workflow)
+        # Homebrew job must read SHA256SUMS from the published GitHub Release, not an expiring artifact.
+        self.assertIn('gh release download "$TAG"', workflow)
+        self.assertNotIn("clint-release-checksums", workflow)
+        # Homebrew PR retry must resolve remote branch SHA for --force-with-lease on shallow checkouts.
+        self.assertIn('git ls-remote --heads origin "refs/heads/${BRANCH}"', workflow)
+        self.assertIn('--force-with-lease="refs/heads/${BRANCH}:${remote_sha}"', workflow)
         # Every GitHub Action in release.yml must be pinned to a 40-char commit SHA.
         uses = re.findall(r"uses:\s*(\S+)", workflow)
         self.assertTrue(uses)

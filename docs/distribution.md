@@ -177,9 +177,16 @@ and public-distribution eligibility. Existing releases are not overwritten.
 After `verify-release` and `SHA256SUMS` generation, `actions/attest-build-provenance`
 attests every `.tar.gz`, `.zip`, and `SHA256SUMS` before `gh release create`.
 Once the GitHub Release succeeds, downstream jobs publish `fluidise-clint` to
-`crates.io` via OIDC Trusted Publishing (`cargo publish --locked`) and open an
-update PR on `Fluidise/homebrew-tap` (failing closed if `HOMEBREW_TAP_TOKEN` is
-absent).
+`crates.io` via OIDC Trusted Publishing (`cargo publish --locked`, no long-lived
+`CARGO_REGISTRY_TOKEN` secret) and open an update PR on `Fluidise/homebrew-tap`
+(reading `SHA256SUMS` directly from the published GitHub Release and failing
+closed if `HOMEBREW_TAP_TOKEN` is absent). Because `crates.io` requires a crate
+to already exist before Trusted Publishing can be bound, the very first
+publication of `fluidise-clint` must be bootstrapped once manually with a
+short-lived API token, followed by configuring Trusted Publishing for
+`Fluidise/clint` (`.github/workflows/release.yml`) and revoking the token.
+Manual `workflow_dispatch` runs must target the release tag ref itself
+(`refs/tags/vX.Y.Z`) so SLSA attestations match the exact release commit.
 
 ### Release 0.1.0 historical evidence
 
