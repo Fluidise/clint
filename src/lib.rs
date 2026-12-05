@@ -47,6 +47,19 @@ impl Status {
     }
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Severity {
+    Error,
+    Warning,
+}
+impl Severity {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Error => "error",
+            Self::Warning => "warning",
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Source {
     Message,
     Configuration,
@@ -77,6 +90,7 @@ pub enum Field {
 pub struct Diagnostic {
     pub code: &'static str,
     pub message: String,
+    pub severity: Severity,
     pub source: Source,
     pub field: Option<Vec<Field>>,
     pub span: Option<Span>,
@@ -96,6 +110,7 @@ impl Diagnostic {
         Self {
             code,
             message: text,
+            severity: Severity::Error,
             source,
             field: None,
             span: None,
@@ -152,6 +167,20 @@ pub(crate) enum AllowedTypes {
     Custom(Vec<String>),
 }
 
+/// Policy rules whose level `[commit.severity]` may change.
+pub(crate) const TUNABLE_CODES: [&str; 4] = [
+    "commit.type.not_allowed",
+    "commit.scope.not_allowed",
+    "commit.title.too_long",
+    "commit.temporary.not_allowed",
+];
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Level {
+    Error,
+    Warning,
+    Off,
+}
+
 /// Immutable validated rules. Only `prepare_policy` can construct this type.
 #[derive(Clone, Debug)]
 pub struct Policy {
@@ -160,6 +189,7 @@ pub struct Policy {
     max_title_length: Option<u64>,
     ignore_merges: bool,
     ignore_reverts: bool,
+    levels: [Level; TUNABLE_CODES.len()],
     summary: ConfigurationSummary,
 }
 impl Policy {
@@ -173,6 +203,13 @@ impl Policy {
             AllowedTypes::Custom(types) => types.iter().any(|t| t == kind),
         }
     }
+
+    pub(crate) fn level(&self, code: &str) -> Level {
+        TUNABLE_CODES
+            .iter()
+            .position(|c| *c == code)
+            .map_or(Level::Error, |i| self.levels[i])
+    }
 }
 
 pub(crate) struct Diagnostics {
@@ -182,12 +219,34 @@ impl Diagnostics {
     pub fn new() -> Self {
         Self { items: Vec::new() }
     }
+    /// True once no further error can be retained: the cap is reached and
+    /// holds no warning that an error could replace.
     pub fn full(&self) -> bool {
         self.items.len() == DIAGNOSTIC_LIMIT
+            && self.items.iter().all(|d| d.severity == Severity::Error)
     }
     pub fn push(&mut self, d: Diagnostic) {
-        if !self.full() {
+        if self.items.len() < DIAGNOSTIC_LIMIT {
             self.items.push(d);
+        } else if d.severity == Severity::Error
+            && let Some(i) = self
+                .items
+                .iter()
+                .rposition(|w| w.severity == Severity::Warning)
+        {
+            self.items.remove(i);
+            self.items.push(d);
+        }
+    }
+    /// Push a policy-rule diagnostic at the level configured for its code.
+    pub fn push_rule(&mut self, policy: &Policy, mut d: Diagnostic) {
+        match policy.level(d.code) {
+            Level::Off => {}
+            Level::Warning => {
+                d.severity = Severity::Warning;
+                self.push(d);
+            }
+            Level::Error => self.push(d),
         }
     }
     pub fn result(
@@ -197,13 +256,13 @@ impl Diagnostics {
         summary: Option<ConfigurationSummary>,
     ) -> CheckResult {
         CheckResult {
-            status: if self.items.is_empty() {
-                success
-            } else {
+            status: if self.items.iter().any(|d| d.severity == Severity::Error) {
                 failure
+            } else {
+                success
             },
             reason: None,
-            diagnostics_complete: !self.full(),
+            diagnostics_complete: self.items.len() < DIAGNOSTIC_LIMIT,
             diagnostics: self.items,
             configuration: summary,
         }
@@ -216,4 +275,28 @@ pub(crate) fn valid_type(s: &str) -> bool {
 }
 pub(crate) fn valid_scope(s: &str) -> bool {
     !s.is_empty() && s.trim() == s && !s.chars().any(|c| c.is_control() || c == '(' || c == ')')
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn warning() -> Diagnostic {
+        let mut d = Diagnostic::new("commit.title.too_long", "w", Source::Message);
+        d.severity = Severity::Warning;
+        d
+    }
+    #[test]
+    fn errors_displace_warnings_at_the_cap() {
+        let mut ds = Diagnostics::new();
+        for _ in 0..DIAGNOSTIC_LIMIT {
+            ds.push(warning());
+        }
+        assert!(!ds.full());
+        ds.push(Diagnostic::new("commit.body.invalid", "e", Source::Message));
+        let r = ds.result(Status::Valid, Status::Invalid, None);
+        assert_eq!(r.status, Status::Invalid);
+        assert_eq!(r.diagnostics.len(), DIAGNOSTIC_LIMIT);
+        assert_eq!(r.diagnostics.last().unwrap().code, "commit.body.invalid");
+        assert!(!r.diagnostics_complete);
+    }
 }

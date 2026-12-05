@@ -58,7 +58,7 @@ printf 'feat: add search\n' | fluidise-clint --stdin --defaults
 Output (`stdout`, exit code `0`):
 
 ```json
-{"configuration":{"source":"defaults","unrecognized_sections":[],"used_sections":[]},"diagnostics":[],"diagnostics_complete":true,"schema_version":1,"status":"valid"}
+{"configuration":{"source":"defaults","unrecognized_sections":[],"used_sections":[]},"diagnostics":[],"diagnostics_complete":true,"schema_version":2,"status":"valid"}
 ```
 
 When a commit message violates rules:
@@ -70,12 +70,12 @@ printf 'invalid message\n' | fluidise-clint --stdin --defaults
 Output (`stdout`, exit code `1`):
 
 ```json
-{"configuration":{"source":"defaults","unrecognized_sections":[],"used_sections":[]},"diagnostics":[{"code":"commit.header.invalid","message":"Expected type, optional scope/!, colon, space and a nonblank description.","source":"message","span":{"end":15,"start":0}}],"diagnostics_complete":true,"schema_version":1,"status":"invalid"}
+{"configuration":{"source":"defaults","unrecognized_sections":[],"used_sections":[]},"diagnostics":[{"code":"commit.header.invalid","message":"Expected type, optional scope/!, colon, space and a nonblank description.","severity":"error","source":"message","span":{"end":15,"start":0}}],"diagnostics_complete":true,"schema_version":2,"status":"invalid"}
 ```
 
 ## Key Features
 
-- **Agent-First Design**: Emits machine-readable JSON (`schema_version: 1`) by default for automated parsing and programmatic agent decisions.
+- **Agent-First Design**: Emits machine-readable JSON (`schema_version: 2`) by default for automated parsing and programmatic agent decisions.
 - **Deterministic and Safe**: Strict memory and output buffers. Never modifies files, never installs hooks, never stages or commits changes.
 - **Zero Network or Shell Subprocesses**: Operates entirely in-process without network access, external services, or shell execution.
 - **Dual Interface**: Available as a standalone CLI executable and as an embeddable Rust crate.
@@ -150,17 +150,17 @@ Automated callers must inspect process exit codes and decode the JSON payload:
 
 | Exit Code | Status | Meaning |
 | :---: | :--- | :--- |
-| `0` | `valid` / `ignored` | The commit message is valid according to conventional rules, or matches an ignored pattern (e.g. merge/revert). |
-| `1` | `invalid` | The commit message violates formatting, type, scope, or length rules. |
+| `0` | `valid` / `ignored` | The commit message is valid according to conventional rules (possibly with `warning` diagnostics), or matches an ignored pattern (e.g. merge, revert, or temporary when disabled). |
+| `1` | `invalid` | The commit message violates formatting, type, scope, or length rules with at least one `error` diagnostic. |
 | `2` | `error` | Operational failure: invalid arguments, file read failure, configuration parse error, or exceeded size limits. |
 
 ### JSON Output Schema
 
-JSON output adheres to `schema_version: 1`:
+JSON output adheres to `schema_version: 2`:
 
 ```json
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "status": "valid",
   "diagnostics_complete": true,
   "diagnostics": [],
@@ -172,11 +172,12 @@ JSON output adheres to `schema_version: 1`:
 }
 ```
 
-When a message is ignored, a `"reason"` field is included (e.g. `"merge"` or `"revert"`).
+When a message is ignored, a `"reason"` field is included (e.g. `"merge.git"`, `"revert.git"`, or `"temporary"`).
 
 Each diagnostic entry contains:
 - `code`: Stable string identifier (e.g., `commit.header.invalid`, `commit.title.too_long`, `commit.temporary.not_allowed`).
 - `message`: Diagnostic explanation (maximum 512 code points).
+- `severity`: `"error"` or `"warning"`. Only `"error"` diagnostics cause `status: "invalid"`.
 - `source`: Category (`message`, `configuration`, `arguments`, or `tool`).
 - `span`: Optional `{ "start": <usize>, "end": <usize> }` zero-based, half-open byte range within the original message.
 - `field`: Optional path array targeting a configuration key.
@@ -193,7 +194,7 @@ printf 'feat: add search\n' | fluidise-clint --stdin --defaults --human
 ```sh
 printf 'invalid message\n' | fluidise-clint --stdin --defaults --human
 # stdout: invalid (exit code 1)
-# stderr: commit.header.invalid [0..15): Expected type, optional scope/!, colon, space and a nonblank description.
+# stderr: error commit.header.invalid [0..15): Expected type, optional scope/!, colon, space and a nonblank description.
 ```
 
 ## Rust Library
@@ -266,6 +267,10 @@ allowed-scopes = ["cli", "engine", "parser"]
 max-title-length = 72
 ignore-merges = true
 ignore-reverts = true
+
+[commit.severity]
+"commit.title.too_long" = "warning"
+"commit.temporary.not_allowed" = "off"
 ```
 
 - `version` *(integer, required)*: Must be `1`.
@@ -274,8 +279,9 @@ ignore-reverts = true
 - `max-title-length` *(positive integer, optional)*: Maximum allowed title line length, counted in Unicode code points.
 - `ignore-merges` *(boolean, optional, default: `true`)*: Ignores exact standard Git merge commit messages.
 - `ignore-reverts` *(boolean, optional, default: `true`)*: Ignores exact standard Git revert commit messages.
+- `[commit.severity]` *(table, optional)*: Maps policy rule codes (`commit.type.not_allowed`, `commit.scope.not_allowed`, `commit.title.too_long`, `commit.temporary.not_allowed`) to `"error"` (default), `"warning"`, or `"off"`. Specification rules cannot be relaxed.
 
-Temporary commit messages beginning with `fixup!` or `squash!` are always rejected with `commit.temporary.not_allowed`.
+Temporary commit messages beginning with `fixup!`, `squash!`, or `amend!` are rejected by default with `commit.temporary.not_allowed`. Setting `"commit.temporary.not_allowed" = "warning"` emits a warning with `status: "valid"`, and `"off"` reports `status: "ignored"` with `"reason": "temporary"`. See [ADR 0004](docs/adr/0004-warning-severity-and-temporary-commits.md).
 
 ### Default Types
 
@@ -291,7 +297,7 @@ To ensure safe execution within autonomous agent runtimes, resource boundaries a
 
 - **Input Cap**: Maximum `1,048,576` bytes (1 MiB) for both commit message input and configuration file content. Reads terminate after one probe byte beyond the limit.
 - **Output Cap**: Maximum `262,144` bytes (256 KiB) for generated JSON output. If exceeded, the payload is replaced with an operational error (`tool.output.limit_exceeded`).
-- **Diagnostic Cap**: At most 20 diagnostics are collected. If additional violations exist, collection halts and `diagnostics_complete` is set to `false`.
+- **Diagnostic Cap**: At most 20 diagnostics are collected. If additional violations exist, collection halts and `diagnostics_complete` is set to `false`; errors displace warnings at the cap so warnings never mask an error.
 - **Diagnostic Message Length**: Capped at 512 Unicode code points.
 
 ### Non-Mutation Invariant
@@ -319,5 +325,5 @@ fluidise-clint --file "$1" --defaults
 - Comprehensive 5-competitor benchmarks in [docs/benchmarks.md](docs/benchmarks.md).
 - Agent loop and throughput benchmarks in [docs/agent-throughput.md](docs/agent-throughput.md).
 - Engine optimization benchmarks and methodology in [docs/benchmark-loop.md](docs/benchmark-loop.md).
-- Architectural and design decisions in [docs/adr/](docs/adr/) (see [ADR 0001: Évaluation des Écarts Fonctionnels Face aux Concurrents et Pistes d'Évolution](docs/adr/0001-competitor-feature-gaps-and-evolution-tracks.md) and [ADR 0002: Sélection Explicite de la Politique CLI](docs/adr/0002-explicit-policy-selection.md)).
+- Architectural and design decisions in [docs/adr/](docs/adr/) (see [ADR 0001](docs/adr/0001-competitor-feature-gaps-and-evolution-tracks.md), [ADR 0002](docs/adr/0002-explicit-policy-selection.md), [ADR 0003](docs/adr/0003-code-security-and-sast-strategy.md), and [ADR 0004](docs/adr/0004-warning-severity-and-temporary-commits.md)).
 - Licensed under the [MIT License](LICENSE). Copyright (c) 2026 Acrazie.

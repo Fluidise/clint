@@ -10,6 +10,7 @@ pub fn prepare_policy(input: Option<&str>) -> Result<Policy, CheckResult> {
         max_title_length: None,
         ignore_merges: true,
         ignore_reverts: true,
+        levels: [Level::Error; TUNABLE_CODES.len()],
         summary: ConfigurationSummary {
             source: if input.is_some() { "file" } else { "defaults" },
             used_sections: vec![],
@@ -186,6 +187,51 @@ pub fn prepare_policy(input: Option<&str>) -> Result<Policy, CheckResult> {
                     }
                 } else {
                     ds.push(bad());
+                }
+            }
+            "severity" => {
+                let Some(rules) = v.as_table() else {
+                    ds.push(bad());
+                    continue;
+                };
+                for (rule, level) in rules.iter() {
+                    if ds.full() {
+                        break;
+                    }
+                    let code: &str = rule.get_ref().as_ref();
+                    let field = Some(vec![
+                        Field::Key("commit".into()),
+                        Field::Key("severity".into()),
+                        Field::Key(code.into()),
+                    ]);
+                    let Some(index) = TUNABLE_CODES.iter().position(|c| *c == code) else {
+                        let s = rule.span();
+                        let mut d = Diagnostic::new(
+                            "config.key.unknown",
+                            "Severity is only configurable for policy rules.",
+                            Source::Configuration,
+                        )
+                        .at(s.start, s.end);
+                        d.field = field;
+                        ds.push(d);
+                        continue;
+                    };
+                    match level.get_ref().as_str() {
+                        Some("error") => p.levels[index] = Level::Error,
+                        Some("warning") => p.levels[index] = Level::Warning,
+                        Some("off") => p.levels[index] = Level::Off,
+                        _ => {
+                            let s = level.span();
+                            let mut d = Diagnostic::new(
+                                "config.value.invalid",
+                                "Expected \"error\", \"warning\" or \"off\".",
+                                Source::Configuration,
+                            )
+                            .at(s.start, s.end);
+                            d.field = field;
+                            ds.push(d);
+                        }
+                    }
                 }
             }
             _ => {

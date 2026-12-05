@@ -51,8 +51,22 @@ pub fn check_message(text: &str, policy: &Policy) -> CheckResult {
         };
     }
     let mut ds = Diagnostics::new();
-    if title.starts_with("fixup!") || title.starts_with("squash!") {
-        ds.push(
+    if ["fixup!", "squash!", "amend!"]
+        .iter()
+        .any(|p| title.starts_with(p))
+    {
+        let level = policy.level("commit.temporary.not_allowed");
+        if level == Level::Off {
+            return CheckResult {
+                status: Status::Ignored,
+                reason: Some("temporary"),
+                diagnostics_complete: true,
+                diagnostics: vec![],
+                configuration: summary(),
+            };
+        }
+        ds.push_rule(
+            policy,
             Diagnostic::new(
                 "commit.temporary.not_allowed",
                 "Temporary commit messages are not allowed.",
@@ -60,6 +74,9 @@ pub fn check_message(text: &str, policy: &Policy) -> CheckResult {
             )
             .at(0, title.len()),
         );
+        if level == Level::Warning {
+            return ds.result(Status::Valid, Status::Invalid, summary());
+        }
     } else {
         let parsed = header(title);
         if let Some((kind, scope)) = parsed {
@@ -73,7 +90,8 @@ pub fn check_message(text: &str, policy: &Policy) -> CheckResult {
                     .at(0, kind.len()),
                 );
             } else if !policy.is_allowed_type(kind) {
-                ds.push(
+                ds.push_rule(
+                    policy,
                     Diagnostic::new(
                         "commit.type.not_allowed",
                         "Commit type is not allowed.",
@@ -85,7 +103,8 @@ pub fn check_message(text: &str, policy: &Policy) -> CheckResult {
             if let (Some(scope), Some(allowed)) = (scope, &policy.allowed_scopes)
                 && !allowed.iter().any(|s| s == scope)
             {
-                ds.push(
+                ds.push_rule(
+                    policy,
                     Diagnostic::new(
                         "commit.scope.not_allowed",
                         "Commit scope is not allowed.",
@@ -109,7 +128,8 @@ pub fn check_message(text: &str, policy: &Policy) -> CheckResult {
         .max_title_length
         .is_some_and(|max| title.chars().count() as u64 > max)
     {
-        ds.push(
+        ds.push_rule(
+            policy,
             Diagnostic::new(
                 "commit.title.too_long",
                 "Commit title exceeds the configured length.",

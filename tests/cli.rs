@@ -90,7 +90,7 @@ fn default_json_and_codes() {
         let out = invoke(&t.0, &["--stdin", "--defaults"], Some(message.as_bytes()));
         let v = json(&out, code);
         assert_eq!(v["status"], status);
-        assert_eq!(v["schema_version"], 1);
+        assert_eq!(v["schema_version"], 2);
     }
     let out = invoke(&t.0, &["--stdin", "--defaults"], Some(&[0xff]));
     assert_eq!(
@@ -168,13 +168,40 @@ fn help_version_and_human_mode() {
     let out = invoke(&t.0, &["--stdin", "--defaults", "--human"], Some(b"bad"));
     assert_eq!(out.status.code(), Some(1));
     assert_eq!(out.stdout, b"invalid\n");
-    assert!(out.stderr.starts_with(b"commit.header.invalid"));
+    assert!(out.stderr.starts_with(b"error commit.header.invalid"));
     assert!(!out.stderr.contains(&0x1b));
     let out = invoke(&t.0, &["--human", "--file", "missing", "--defaults"], None);
     assert_eq!(out.status.code(), Some(2));
     assert_eq!(out.stdout, b"error\n");
-    assert!(out.stderr.starts_with(b"input.read_failed"));
+    assert!(out.stderr.starts_with(b"error input.read_failed"));
     assert!(!String::from_utf8_lossy(&out.stderr).contains("missing"));
+}
+#[test]
+fn warnings_keep_exit_zero_and_are_labelled() {
+    let t = Temp::new();
+    fs::write(
+        t.0.join("policy.toml"),
+        "[commit]\nversion=1\nmax-title-length=8\n[commit.severity]\n\"commit.title.too_long\"=\"warning\"\n",
+    )
+    .unwrap();
+    let args = ["--stdin", "--config", "policy.toml"];
+    let v = json(&invoke(&t.0, &args, Some(b"feat: too long")), 0);
+    assert_eq!(v["status"], "valid");
+    assert_eq!(v["diagnostics"][0]["code"], "commit.title.too_long");
+    assert_eq!(v["diagnostics"][0]["severity"], "warning");
+    let v = json(&invoke(&t.0, &args, Some(b"bad title")), 1);
+    assert_eq!(v["status"], "invalid");
+    assert_eq!(v["diagnostics"][0]["severity"], "error");
+    assert_eq!(v["diagnostics"][1]["severity"], "warning");
+    let mut human = args.to_vec();
+    human.push("--human");
+    let out = invoke(&t.0, &human, Some(b"feat: too long"));
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(out.stdout, b"valid\n");
+    assert!(
+        out.stderr
+            .starts_with(b"warning commit.title.too_long [0..14): ")
+    );
 }
 #[test]
 fn paths_equal_dash_symlink_and_non_utf8() {

@@ -334,3 +334,104 @@ fn dense_lines_keep_limits_and_original_footer_spans() {
         "input.content.unsupported"
     );
 }
+
+fn with_severity(rules: &str) -> Policy {
+    prepare_policy(Some(&format!(
+        "[commit]\nversion=1\nallowed-types=['feat']\nallowed-scopes=['cli']\nmax-title-length=10\n[commit.severity]\n{rules}"
+    )))
+    .unwrap()
+}
+#[test]
+fn severity_levels_drive_status_without_changing_codes() {
+    let message = "fix(api): longer than ten";
+    let strict = check_message(message, &with_severity(""));
+    assert_eq!(strict.status, Status::Invalid);
+    assert!(
+        strict
+            .diagnostics
+            .iter()
+            .all(|d| d.severity == Severity::Error)
+    );
+    let codes = |r: &CheckResult| r.diagnostics.iter().map(|d| d.code).collect::<Vec<_>>();
+    let all = "'commit.type.not_allowed'='warning'\n'commit.scope.not_allowed'='warning'\n'commit.title.too_long'='warning'";
+    let warned = check_message(message, &with_severity(all));
+    assert_eq!(warned.status, Status::Valid);
+    assert_eq!(codes(&warned), codes(&strict));
+    assert!(
+        warned
+            .diagnostics
+            .iter()
+            .all(|d| d.severity == Severity::Warning)
+    );
+    let off = all.replace("'warning'", "'off'");
+    let r = check_message(message, &with_severity(&off));
+    assert_eq!(r.status, Status::Valid);
+    assert!(r.diagnostics.is_empty());
+    // An error anywhere keeps the message invalid, alongside the warnings.
+    let mixed = check_message(
+        "fix(a): b\nbody",
+        &with_severity("'commit.type.not_allowed'='warning'"),
+    );
+    assert_eq!(mixed.status, Status::Invalid);
+    assert_eq!(
+        codes(&mixed),
+        [
+            "commit.type.not_allowed",
+            "commit.scope.not_allowed",
+            "commit.body.invalid"
+        ]
+    );
+    assert_eq!(mixed.diagnostics[0].severity, Severity::Warning);
+}
+#[test]
+fn temporary_commits_follow_their_configured_level() {
+    for title in [
+        "fixup! feat: add search",
+        "squash! feat: add search",
+        "amend! feat: add search",
+    ] {
+        let r = check_message(title, &policy());
+        assert_eq!(r.status, Status::Invalid, "{title}");
+        assert_eq!(r.diagnostics[0].code, "commit.temporary.not_allowed");
+        let p = prepare_policy(Some(
+            "[commit]\nversion=1\nmax-title-length=10\n[commit.severity]\n'commit.temporary.not_allowed'='warning'",
+        ))
+        .unwrap();
+        let r = check_message(title, &p);
+        assert_eq!(r.status, Status::Valid, "{title}");
+        assert_eq!(r.diagnostics.len(), 1);
+        assert_eq!(r.diagnostics[0].severity, Severity::Warning);
+        let p = prepare_policy(Some(
+            "[commit]\nversion=1\n[commit.severity]\n'commit.temporary.not_allowed'='off'",
+        ))
+        .unwrap();
+        let r = check_message(title, &p);
+        assert_eq!(r.status, Status::Ignored, "{title}");
+        assert_eq!(r.reason, Some("temporary"));
+        assert!(r.diagnostics.is_empty());
+    }
+}
+#[test]
+fn severity_table_rejects_specification_rules_and_bad_values() {
+    for (rules, code) in [
+        ("'commit.header.invalid'='warning'", "config.key.unknown"),
+        ("'commit.type.case'='off'", "config.key.unknown"),
+        ("'commit.body.invalid'='warning'", "config.key.unknown"),
+        ("'commit.footer.invalid'='warning'", "config.key.unknown"),
+        ("'no.such.rule'='error'", "config.key.unknown"),
+        ("'commit.title.too_long'='warn'", "config.value.invalid"),
+        ("'commit.title.too_long'=true", "config.value.invalid"),
+    ] {
+        let s = format!("[commit]\nversion=1\n[commit.severity]\n{rules}");
+        let r = prepare_policy(Some(&s)).unwrap_err();
+        assert_eq!(r.status, Status::Error, "{rules}");
+        let d = &r.diagnostics[0];
+        assert_eq!(d.code, code, "{rules}");
+        let Some(Field::Key(key)) = d.field.as_ref().and_then(|f| f.get(2)) else {
+            panic!("{rules}: {:?}", d.field);
+        };
+        assert!(rules.starts_with(&format!("'{key}'")));
+    }
+    let r = prepare_policy(Some("[commit]\nversion=1\nseverity='warning'")).unwrap_err();
+    assert_eq!(r.diagnostics[0].code, "config.value.invalid");
+}
