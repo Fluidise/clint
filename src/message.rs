@@ -422,17 +422,15 @@ impl<'a> Iterator for Lines<'a> {
             if line.starts_with('#') {
                 continue;
             }
-            if line.is_empty() {
-                if !self.started {
-                    continue;
-                }
-                if start >= self.next_content_at {
-                    if let Some(pos) = self.find_next_content() {
-                        self.next_content_at = pos;
-                    } else {
-                        self.done = true;
-                        return None;
-                    }
+            if !self.started && line.trim_matches([' ', '\t']).is_empty() {
+                continue;
+            }
+            if line.is_empty() && start >= self.next_content_at {
+                if let Some(pos) = self.find_next_content() {
+                    self.next_content_at = pos;
+                } else {
+                    self.done = true;
+                    return None;
                 }
             }
             self.started = true;

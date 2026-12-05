@@ -3,11 +3,17 @@ set -euo pipefail
 
 # install-hooks.sh - Installs local Git hooks dogfooding fluidise-clint
 
-REPO_ROOT="$(git rev-parse --show-toplevel)"
-HOOKS_DIR="$REPO_ROOT/.git/hooks"
+git rev-parse --show-toplevel >/dev/null
+CUSTOM_HOOKS_PATH="$(git config --get core.hooksPath || true)"
+if [ -n "$CUSTOM_HOOKS_PATH" ]; then
+    echo "Error: core.hooksPath is set ($CUSTOM_HOOKS_PATH); refusing to install into ignored default hooks directory or overwrite custom hooks." >&2
+    exit 1
+fi
+COMMON_DIR="$(git rev-parse --git-common-dir)"
+HOOKS_DIR="$COMMON_DIR/hooks"
 
 if [ ! -d "$HOOKS_DIR" ]; then
-    echo "Error: .git/hooks directory not found at $HOOKS_DIR" >&2
+    echo "Error: Git hooks directory not found at $HOOKS_DIR" >&2
     exit 1
 fi
 
@@ -59,5 +65,5 @@ if [ "$rc" -ne 0 ]; then
 fi
 EOF
 
-chmod +x "$COMMIT_MSG_HOOK"
+chmod -- +x "$COMMIT_MSG_HOOK"
 echo "✅ Git commit-msg hook installed successfully at $COMMIT_MSG_HOOK"
