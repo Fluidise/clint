@@ -1,5 +1,5 @@
 use fluidise_clint::{
-    DIAGNOSTIC_LIMIT, DIAGNOSTIC_TEXT_LIMIT, Status, check_message, prepare_policy,
+    DIAGNOSTIC_LIMIT, DIAGNOSTIC_TEXT_LIMIT, Severity, Status, check_message, prepare_policy,
 };
 use proptest::prelude::*;
 
@@ -74,5 +74,81 @@ proptest! {
         let message = format!("{prefix}{body}");
         let result = check_message(&message, &policy);
         prop_assert!(result.diagnostics.len() <= DIAGNOSTIC_LIMIT);
+    }
+
+    #[test]
+    fn severity_invariants_hold_for_arbitrary_inputs_and_levels(
+        input in "\\PC{0,256}",
+        type_lvl in prop_oneof![Just("error"), Just("warning"), Just("off")],
+        scope_lvl in prop_oneof![Just("error"), Just("warning"), Just("off")],
+        len_lvl in prop_oneof![Just("error"), Just("warning"), Just("off")],
+        temp_lvl in prop_oneof![Just("error"), Just("warning"), Just("off")],
+    ) {
+        let cfg = format!(
+            "[commit]\nversion = 1\nallowed-types = [\"feat\"]\nallowed-scopes = [\"cli\"]\nmax-title-length = 12\n\
+             [commit.severity]\n\
+             \"commit.type.not_allowed\" = \"{type_lvl}\"\n\
+             \"commit.scope.not_allowed\" = \"{scope_lvl}\"\n\
+             \"commit.title.too_long\" = \"{len_lvl}\"\n\
+             \"commit.temporary.not_allowed\" = \"{temp_lvl}\"\n"
+        );
+        let policy = prepare_policy(Some(&cfg)).expect("generated policy is valid");
+        let result = check_message(&input, &policy);
+
+        prop_assert!(result.diagnostics.len() <= DIAGNOSTIC_LIMIT);
+        for diag in &result.diagnostics {
+            prop_assert!(diag.message.chars().count() <= DIAGNOSTIC_TEXT_LIMIT);
+            if let Some(span) = &diag.span {
+                prop_assert!(span.start <= span.end && span.end <= input.len());
+                prop_assert!(input.is_char_boundary(span.start));
+                prop_assert!(input.is_char_boundary(span.end));
+            }
+        }
+
+        let has_error = result.diagnostics.iter().any(|d| d.severity == Severity::Error);
+        match result.status {
+            Status::Valid => prop_assert!(!has_error),
+            Status::Ignored => {
+                prop_assert!(result.diagnostics.is_empty());
+                prop_assert!(result.reason.is_some());
+            }
+            Status::Invalid | Status::Error => prop_assert!(has_error),
+        }
+    }
+
+    #[test]
+    fn temporary_prefixes_respect_configured_level(
+        prefix in prop_oneof![Just("fixup!"), Just("squash!"), Just("amend!")],
+        rest in "[^\0\r]{0,128}",
+        level in prop_oneof![Just("error"), Just("warning"), Just("off")],
+    ) {
+        let cfg = format!(
+            "[commit]\nversion = 1\nmax-title-length = 10\n\
+             [commit.severity]\n\
+             \"commit.temporary.not_allowed\" = \"{level}\"\n"
+        );
+        let policy = prepare_policy(Some(&cfg)).expect("temporary policy is valid");
+        let message = format!("{prefix}{rest}");
+        let result = check_message(&message, &policy);
+
+        match level {
+            "off" => {
+                prop_assert_eq!(result.status, Status::Ignored);
+                prop_assert_eq!(result.reason, Some("temporary"));
+                prop_assert!(result.diagnostics.is_empty());
+            }
+            "warning" => {
+                prop_assert_eq!(result.status, Status::Valid);
+                prop_assert_eq!(result.diagnostics.len(), 1);
+                prop_assert_eq!(result.diagnostics[0].code, "commit.temporary.not_allowed");
+                prop_assert_eq!(result.diagnostics[0].severity, Severity::Warning);
+            }
+            "error" => {
+                prop_assert_eq!(result.status, Status::Invalid);
+                prop_assert_eq!(result.diagnostics[0].code, "commit.temporary.not_allowed");
+                prop_assert_eq!(result.diagnostics[0].severity, Severity::Error);
+            }
+            _ => unreachable!(),
+        }
     }
 }

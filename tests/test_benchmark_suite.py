@@ -52,7 +52,7 @@ class OracleTests(unittest.TestCase):
     def test_json_status_and_diagnostics_are_not_inferred_from_exit(self):
         case = suite.load_cases()[0]
         for output in (b'not json', b'{}', b'{"status":"invalid"}',
-                       b'{"schema_version":1,"status":"valid","diagnostics":[{"code":"unexpected"}]}'):
+                       b'{"schema_version":2,"status":"valid","diagnostics":[{"code":"unexpected"}]}'):
             self.assertFalse(suite.judge('clint', subprocess.CompletedProcess([], 0, output, b''), case)['passed'])
 
     def test_environment_does_not_inherit_runtime_or_config_injection(self):
@@ -68,7 +68,7 @@ class OracleTests(unittest.TestCase):
         cases = suite.load_cases()[:2]
         references = {c['id']: {'clint': {'passed': True, 'elapsed_ms': 1},
                                'cog': {'passed': c is cases[0], 'elapsed_ms': 2}} for c in cases}
-        good = subprocess.CompletedProcess([], 0, json.dumps({'schema_version': 1, 'status': 'valid',
+        good = subprocess.CompletedProcess([], 0, json.dumps({'schema_version': 2, 'status': 'valid',
                                           'diagnostics': [], 'diagnostics_complete': True}).encode()+b'\n', b'')
         with patch.object(suite, 'invoke', return_value=(good, 1.0)) as invoke:
             result = suite.measure({'clint': Path('/clint'), 'cog': Path('/cog')}, cases, references,

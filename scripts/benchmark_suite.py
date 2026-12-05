@@ -132,7 +132,7 @@ def judge(tool, out, case):
             report = json.loads(out.stdout)
             codes = [d['code'] for d in report['diagnostics']]
             passed = (out.returncode == {'valid': 0, 'ignored': 0, 'invalid': 1, 'error': 2}[expected['status']]
-                      and report['status'] == expected['status'] and report['schema_version'] == 1
+                      and report['status'] == expected['status'] and report['schema_version'] == 2
                       and report['diagnostics_complete'] is True
                       and codes == expected['diagnostic_codes'] and not out.stderr
                       and out.stdout.endswith(b'\n') and len(out.stdout) <= 262144)

@@ -35,6 +35,8 @@ fn write_result(out: &mut impl Write, r: &CheckResult) -> io::Result<()> {
         }
         out.write_all(b",\"message\":")?;
         serde_json::to_writer(&mut *out, &d.message)?;
+        out.write_all(b",\"severity\":")?;
+        serde_json::to_writer(&mut *out, d.severity.as_str())?;
         out.write_all(b",\"source\":")?;
         serde_json::to_writer(&mut *out, d.source.as_str())?;
         if let Some(s) = &d.span {
@@ -56,7 +58,7 @@ fn write_result(out: &mut impl Write, r: &CheckResult) -> io::Result<()> {
         out.write_all(b",\"reason\":")?;
         serde_json::to_writer(&mut *out, reason)?;
     }
-    out.write_all(b",\"schema_version\":1,\"status\":")?;
+    out.write_all(b",\"schema_version\":2,\"status\":")?;
     serde_json::to_writer(&mut *out, r.status.as_str())?;
     out.write_all(b"}")?;
     Ok(())
@@ -77,8 +79,8 @@ impl Write for Buffer {
         Ok(())
     }
 }
-const STATIC_VALID_DEFAULTS: &[u8] = b"{\"configuration\":{\"source\":\"defaults\",\"unrecognized_sections\":[],\"used_sections\":[]},\"diagnostics\":[],\"diagnostics_complete\":true,\"schema_version\":1,\"status\":\"valid\"}\n";
-const STATIC_VALID_FILE: &[u8] = b"{\"configuration\":{\"source\":\"file\",\"unrecognized_sections\":[],\"used_sections\":[\"commit\"]},\"diagnostics\":[],\"diagnostics_complete\":true,\"schema_version\":1,\"status\":\"valid\"}\n";
+const STATIC_VALID_DEFAULTS: &[u8] = b"{\"configuration\":{\"source\":\"defaults\",\"unrecognized_sections\":[],\"used_sections\":[]},\"diagnostics\":[],\"diagnostics_complete\":true,\"schema_version\":2,\"status\":\"valid\"}\n";
+const STATIC_VALID_FILE: &[u8] = b"{\"configuration\":{\"source\":\"file\",\"unrecognized_sections\":[],\"used_sections\":[\"commit\"]},\"diagnostics\":[],\"diagnostics_complete\":true,\"schema_version\":2,\"status\":\"valid\"}\n";
 
 fn static_fast_path(r: &CheckResult) -> Option<&'static [u8]> {
     if r.status == Status::Valid
@@ -131,10 +133,15 @@ pub fn emit(r: &CheckResult, human: bool) -> u8 {
         }
         let mut err = io::stderr().lock();
         for d in &r.diagnostics {
+            let severity = d.severity.as_str();
             let result = if let Some(s) = &d.span {
-                writeln!(err, "{} [{}..{}): {}", d.code, s.start, s.end, d.message)
+                writeln!(
+                    err,
+                    "{severity} {} [{}..{}): {}",
+                    d.code, s.start, s.end, d.message
+                )
             } else {
-                writeln!(err, "{}: {}", d.code, d.message)
+                writeln!(err, "{severity} {}: {}", d.code, d.message)
             };
             if result.is_err() {
                 return 2;
