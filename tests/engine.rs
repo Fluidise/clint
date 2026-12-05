@@ -1183,6 +1183,31 @@ require-scope = true
         DIAGNOSTIC_LIMIT - 1
     );
 
+    // Post-loop governance error evicts a repeated line-length warning before commit.body.too_short.
+    let p_min_body_and_dco = prepare_policy(Some(
+        "[commit]\nversion=1\nmax-body-line-length=1\nmin-body-length=100\nrequire-signed-off-by=true\n",
+    ))
+    .unwrap();
+    let r = check_message(&short_many_lines, &p_min_body_and_dco);
+    assert_eq!(r.status, Status::Invalid);
+    assert_eq!(r.diagnostics.len(), DIAGNOSTIC_LIMIT);
+    assert!(!r.diagnostics_complete);
+    assert!(
+        r.diagnostics
+            .iter()
+            .any(|d| d.code == "commit.body.too_short" && d.severity == Severity::Warning)
+    );
+    assert!(r.diagnostics.iter().any(|d| {
+        d.code == "commit.footer.signed_off_by_missing" && d.severity == Severity::Error
+    }));
+    assert_eq!(
+        r.diagnostics
+            .iter()
+            .filter(|d| d.code == "commit.body.line_too_long" && d.severity == Severity::Warning)
+            .count(),
+        DIAGNOSTIC_LIMIT - 2
+    );
+
     // Disabled ("off") pattern and body rules skip scanning and emit no diagnostics, even on large inputs.
     let patterns = (0..64)
         .map(|i| format!("'{}{i:02}'", "!".repeat(126)))

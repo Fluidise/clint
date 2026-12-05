@@ -272,7 +272,14 @@ impl Diagnostics {
             && let Some(i) = self
                 .items
                 .iter()
-                .rposition(|w| w.severity == Severity::Warning)
+                .rposition(|w| {
+                    w.severity == Severity::Warning && w.code == "commit.body.line_too_long"
+                })
+                .or_else(|| {
+                    self.items
+                        .iter()
+                        .rposition(|w| w.severity == Severity::Warning)
+                })
         {
             self.items.remove(i);
             self.items.push(d);
