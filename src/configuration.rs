@@ -1,8 +1,17 @@
-use crate::*;
+use crate::{
+    AllowedTypes, CheckResult, ConfigurationSummary, Diagnostic, Diagnostics, Field, INPUT_LIMIT,
+    Level, Policy, Source, Status, TUNABLE_CODES, valid_scope, valid_type,
+};
 use std::collections::HashSet;
 use toml::de::{DeTable, DeValue};
 
 /// Prepare rules from TOML in memory, or defaults. Never reads files.
+///
+/// # Errors
+///
+/// Returns a [`CheckResult`] with [`Status::Error`] when the input exceeds
+/// [`INPUT_LIMIT`], contains invalid TOML syntax, or violates the `[commit]`
+/// configuration schema.
 pub fn prepare_policy(input: Option<&str>) -> Result<Policy, CheckResult> {
     let mut p = Policy {
         allowed_types: AllowedTypes::Default,
@@ -103,7 +112,7 @@ pub fn prepare_policy(input: Option<&str>) -> Result<Policy, CheckResult> {
         ds.push(d);
         return Err(ds.result(Status::Valid, Status::Error, Some(p.summary)));
     }
-    for (key, value) in section.iter() {
+    for (key, value) in section {
         if ds.full() {
             break;
         }
@@ -137,14 +146,16 @@ pub fn prepare_policy(input: Option<&str>) -> Result<Policy, CheckResult> {
                         break;
                     }
                     let text = value.get_ref().as_str();
-                    let valid = text.is_some_and(|s| {
-                        if name == "allowed-types" {
-                            valid_type(s)
+                    if let Some(text) = text
+                        && (if name == "allowed-types" {
+                            valid_type(text)
                         } else {
-                            valid_scope(s)
-                        }
-                    });
-                    if !valid || !seen.insert(text.unwrap_or_default()) {
+                            valid_scope(text)
+                        })
+                        && seen.insert(text)
+                    {
+                        values.push(text.to_owned());
+                    } else {
                         let s = value.span();
                         ds.push(
                             Diagnostic::new(
@@ -155,8 +166,6 @@ pub fn prepare_policy(input: Option<&str>) -> Result<Policy, CheckResult> {
                             .field(name, Some(index))
                             .at(s.start, s.end),
                         );
-                    } else {
-                        values.push(text.unwrap().to_owned());
                     }
                 }
                 if name == "allowed-types" {
@@ -171,7 +180,7 @@ pub fn prepare_policy(input: Option<&str>) -> Result<Policy, CheckResult> {
                     .and_then(|i| {
                         u64::from_str_radix(i.as_str().trim_start_matches('+'), i.radix()).ok()
                     })
-                    .filter(|n| *n > 0 && *n <= i64::MAX as u64);
+                    .filter(|n| *n > 0 && i64::try_from(*n).is_ok());
                 if let Some(n) = n {
                     p.max_title_length = Some(n);
                 } else {
@@ -194,7 +203,7 @@ pub fn prepare_policy(input: Option<&str>) -> Result<Policy, CheckResult> {
                     ds.push(bad());
                     continue;
                 };
-                for (rule, level) in rules.iter() {
+                for (rule, level) in rules {
                     if ds.full() {
                         break;
                     }

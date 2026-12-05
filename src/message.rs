@@ -1,6 +1,10 @@
-use crate::*;
+use crate::{
+    CheckResult, Diagnostic, Diagnostics, INPUT_LIMIT, Level, Policy, Source, Status, valid_scope,
+    valid_type,
+};
 
 /// Validate the exact UTF-8 text, preserving original byte positions.
+#[must_use]
 pub fn check_message(text: &str, policy: &Policy) -> CheckResult {
     let summary = || Some(policy.summary.clone());
     if text.len() > INPUT_LIMIT {
@@ -40,7 +44,7 @@ pub fn check_message(text: &str, policy: &Policy) -> CheckResult {
             *offset += line.len() + 1;
             Some(item)
         });
-    let title = lines.next().expect("split always yields a first line").0;
+    let title = lines.next().unwrap_or(("", 0)).0;
     if let Some(reason) = ignored(title, lines.clone().map(|(line, _)| line), policy) {
         return CheckResult {
             status: Status::Ignored,
@@ -278,7 +282,7 @@ fn ignored<'a>(
         let subject = title
             .strip_prefix("Revert \"")
             .or_else(|| title.strip_prefix("Reapply \""));
-        if subject.is_none_or(|s| s.strip_suffix('"').is_none_or(|s| s.is_empty())) {
+        if subject.is_none_or(|s| s.strip_suffix('"').is_none_or(str::is_empty)) {
             return None;
         }
         if !lines.next()?.is_empty() {

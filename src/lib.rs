@@ -30,6 +30,7 @@ pub enum Status {
     Error,
 }
 impl Status {
+    #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Valid => "valid",
@@ -38,6 +39,7 @@ impl Status {
             Self::Error => "error",
         }
     }
+    #[must_use]
     pub fn exit_code(self) -> u8 {
         match self {
             Self::Valid | Self::Ignored => 0,
@@ -52,6 +54,7 @@ pub enum Severity {
     Warning,
 }
 impl Severity {
+    #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Error => "error",
@@ -67,6 +70,7 @@ pub enum Source {
     Tool,
 }
 impl Source {
+    #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Message => "message",
@@ -96,6 +100,7 @@ pub struct Diagnostic {
     pub span: Option<Span>,
 }
 impl Diagnostic {
+    #[must_use]
     pub fn new(code: &'static str, message: &str, source: Source) -> Self {
         let text = if message.len() <= DIAGNOSTIC_TEXT_LIMIT {
             message.to_string()
@@ -147,6 +152,7 @@ pub struct CheckResult {
     pub configuration: Option<ConfigurationSummary>,
 }
 impl CheckResult {
+    #[must_use]
     pub fn error(diagnostic: Diagnostic) -> Self {
         Self {
             status: Status::Error,
@@ -193,6 +199,7 @@ pub struct Policy {
     summary: ConfigurationSummary,
 }
 impl Policy {
+    #[must_use]
     pub fn configuration(&self) -> &ConfigurationSummary {
         &self.summary
     }
@@ -216,16 +223,16 @@ pub(crate) struct Diagnostics {
     items: Vec<Diagnostic>,
 }
 impl Diagnostics {
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self { items: Vec::new() }
     }
     /// True once no further error can be retained: the cap is reached and
     /// holds no warning that an error could replace.
-    pub fn full(&self) -> bool {
+    pub(crate) fn full(&self) -> bool {
         self.items.len() == DIAGNOSTIC_LIMIT
             && self.items.iter().all(|d| d.severity == Severity::Error)
     }
-    pub fn push(&mut self, d: Diagnostic) {
+    pub(crate) fn push(&mut self, d: Diagnostic) {
         if self.items.len() < DIAGNOSTIC_LIMIT {
             self.items.push(d);
         } else if d.severity == Severity::Error
@@ -239,7 +246,7 @@ impl Diagnostics {
         }
     }
     /// Push a policy-rule diagnostic at the level configured for its code.
-    pub fn push_rule(&mut self, policy: &Policy, mut d: Diagnostic) {
+    pub(crate) fn push_rule(&mut self, policy: &Policy, mut d: Diagnostic) {
         match policy.level(d.code) {
             Level::Off => {}
             Level::Warning => {
@@ -249,7 +256,7 @@ impl Diagnostics {
             Level::Error => self.push(d),
         }
     }
-    pub fn result(
+    pub(crate) fn result(
         self,
         success: Status,
         failure: Status,

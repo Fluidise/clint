@@ -108,7 +108,7 @@ fn encode(r: &CheckResult) -> io::Result<Vec<u8>> {
     buffer.write_all(b"\n")?;
     Ok(buffer.bytes)
 }
-pub fn json_bytes(r: &CheckResult) -> (Vec<u8>, u8) {
+fn json_bytes(r: &CheckResult) -> (Vec<u8>, u8) {
     if let Some(bytes) = static_fast_path(r) {
         return (bytes.to_vec(), r.status.exit_code());
     }
@@ -126,7 +126,7 @@ pub fn json_bytes(r: &CheckResult) -> (Vec<u8>, u8) {
         2,
     )
 }
-pub fn emit(r: &CheckResult, human: bool) -> u8 {
+pub(crate) fn emit(r: &CheckResult, human: bool) -> u8 {
     if human {
         if writeln!(io::stdout().lock(), "{}", r.status.as_str()).is_err() {
             return 2;
@@ -157,24 +157,24 @@ pub fn emit(r: &CheckResult, human: bool) -> u8 {
 }
 fn emit_json_to(r: &CheckResult, out: &mut impl Write) -> u8 {
     if let Some(bytes) = static_fast_path(r) {
-        return if out.write_all(bytes).and_then(|_| out.flush()).is_err() {
+        return if out.write_all(bytes).and_then(|()| out.flush()).is_err() {
             2
         } else {
             0
         };
     }
     let (bytes, code) = json_bytes(r);
-    if out.write_all(&bytes).and_then(|_| out.flush()).is_err() {
+    if out.write_all(&bytes).and_then(|()| out.flush()).is_err() {
         2
     } else {
         code
     }
 }
-pub fn text(text: &str) -> u8 {
+pub(crate) fn text(text: &str) -> u8 {
     let mut out = io::stdout().lock();
     if out
         .write_all(text.as_bytes())
-        .and_then(|_| out.flush())
+        .and_then(|()| out.flush())
         .is_err()
     {
         Status::Error.exit_code()

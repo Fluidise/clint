@@ -2,12 +2,12 @@ use fluidise_clint::{CheckResult, Diagnostic, Source};
 use lexopt::Arg;
 use std::{ffi::OsString, path::PathBuf};
 
-pub enum Configuration {
+pub(crate) enum Configuration {
     Defaults,
     File(PathBuf),
 }
 
-pub enum Action {
+pub(crate) enum Action {
     Help,
     Version,
     Check {
@@ -23,7 +23,13 @@ fn invalid() -> CheckResult {
         Source::Arguments,
     ))
 }
-pub fn parse(args: Vec<OsString>) -> Result<Action, CheckResult> {
+pub(crate) fn parse(args: Vec<OsString>) -> Result<Action, CheckResult> {
+    const FLAG_FILE: u8 = 1 << 0;
+    const FLAG_CONFIG: u8 = 1 << 1;
+    const FLAG_DEFAULTS: u8 = 1 << 2;
+    const FLAG_STDIN: u8 = 1 << 3;
+    const FLAG_HUMAN: u8 = 1 << 4;
+
     if args.len() == 1 && args[0] == "--help" {
         return Ok(Action::Help);
     }
@@ -34,11 +40,6 @@ pub fn parse(args: Vec<OsString>) -> Result<Action, CheckResult> {
     if args.iter().any(|arg| arg == "--") {
         return Err(invalid());
     }
-    const FLAG_FILE: u8 = 1 << 0;
-    const FLAG_CONFIG: u8 = 1 << 1;
-    const FLAG_DEFAULTS: u8 = 1 << 2;
-    const FLAG_STDIN: u8 = 1 << 3;
-    const FLAG_HUMAN: u8 = 1 << 4;
 
     let mut parser = lexopt::Parser::from_args(args);
     let mut seen: u8 = 0;

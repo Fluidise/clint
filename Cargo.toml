@@ -17,15 +17,17 @@ serde_json = { version = "=1.0.154", default-features = false, features = ["std"
 
 [lints.rust]
 unsafe_code = "forbid"
+unreachable_pub = "warn"
 
 [lints.clippy]
 all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
 dbg_macro = "warn"
 todo = "warn"
 empty_enums = "warn"
-match_same_arms = "warn"
 needless_borrow = "warn"
 needless_continue = "warn"
+too_many_lines = "allow"
 
 [dev-dependencies]
 proptest = { version = "=1.12.0", default-features = false, features = ["std"] }
