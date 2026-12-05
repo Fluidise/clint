@@ -169,34 +169,53 @@ pub fn check_message(text: &str, policy: &Policy) -> CheckResult {
             );
         }
     }
-    let title_chars = title.chars().count() as u64;
-    if policy.max_title_length.is_some_and(|max| title_chars > max) {
-        ds.push_rule(
-            policy,
-            Diagnostic::new(
-                "commit.title.too_long",
-                "Commit title exceeds the configured length.",
-                Source::Message,
-            )
-            .at(title_start, title_start + title.len()),
-        );
+    let max_title_length = policy
+        .max_title_length
+        .filter(|_| policy.level("commit.title.too_long") != Level::Off);
+    let min_title_length = policy
+        .min_title_length
+        .filter(|_| policy.level("commit.title.too_short") != Level::Off);
+    if max_title_length.is_some() || min_title_length.is_some() {
+        let title_chars = title.chars().count() as u64;
+        if max_title_length.is_some_and(|max| title_chars > max) {
+            ds.push_rule(
+                policy,
+                Diagnostic::new(
+                    "commit.title.too_long",
+                    "Commit title exceeds the configured length.",
+                    Source::Message,
+                )
+                .at(title_start, title_start + title.len()),
+            );
+        }
+        if min_title_length.is_some_and(|min| title_chars < min) {
+            ds.push_rule(
+                policy,
+                Diagnostic::new(
+                    "commit.title.too_short",
+                    "Commit title is shorter than the configured minimum length.",
+                    Source::Message,
+                )
+                .at(title_start, title_start + title.len()),
+            );
+        }
     }
-    if policy.min_title_length.is_some_and(|min| title_chars < min) {
-        ds.push_rule(
-            policy,
-            Diagnostic::new(
-                "commit.title.too_short",
-                "Commit title is shorter than the configured minimum length.",
-                Source::Message,
-            )
-            .at(title_start, title_start + title.len()),
-        );
-    }
-    if !policy.forbidden_title_words.is_empty() {
+    if !policy.forbidden_title_words.is_empty()
+        && policy.level("commit.title.forbidden_word") != Level::Off
+    {
         check_forbidden_words(title, title_start, policy, &mut ds);
     }
-    let mut has_ticket = !policy.require_ticket_prefixes.is_empty()
-        && line_has_ticket(title, &policy.require_ticket_prefixes);
+    let check_tickets = !policy.require_ticket_prefixes.is_empty()
+        && policy.level("commit.ticket.missing") != Level::Off;
+    let check_signed_off_by = policy.require_signed_off_by
+        && policy.level("commit.footer.signed_off_by_missing") != Level::Off;
+    let max_body_line_length = policy
+        .max_body_line_length
+        .filter(|_| policy.level("commit.body.line_too_long") != Level::Off);
+    let min_body_length = policy
+        .min_body_length
+        .filter(|_| policy.level("commit.body.too_short") != Level::Off);
+    let mut has_ticket = check_tickets && line_has_ticket(title, &policy.require_ticket_prefixes);
     let mut has_signed_off_by = false;
     if let Some((s, i)) = lines.next().filter(|(s, _)| !s.is_empty()) {
         ds.push(
@@ -207,7 +226,7 @@ pub fn check_message(text: &str, policy: &Policy) -> CheckResult {
             )
             .at(i, i + s.len()),
         );
-        if !policy.require_ticket_prefixes.is_empty() && !has_ticket {
+        if check_tickets && !has_ticket {
             has_ticket = line_has_ticket(s, &policy.require_ticket_prefixes)
                 || lines.any(|(line, _)| line_has_ticket(line, &policy.require_ticket_prefixes));
         }
@@ -220,13 +239,13 @@ pub fn check_message(text: &str, policy: &Policy) -> CheckResult {
             if ds.full() {
                 break;
             }
-            if !policy.require_ticket_prefixes.is_empty()
+            if check_tickets
                 && !has_ticket
                 && line_has_ticket(line, &policy.require_ticket_prefixes)
             {
                 has_ticket = true;
             }
-            if policy.max_body_line_length.is_some_and(|max| {
+            if max_body_line_length.is_some_and(|max| {
                 !line.contains("http://")
                     && !line.contains("https://")
                     && line.chars().count() as u64 > max
@@ -263,12 +282,12 @@ pub fn check_message(text: &str, policy: &Policy) -> CheckResult {
                     start,
                     start + line.len(),
                     value.chars().any(|c| !c.is_whitespace()),
-                    is_colon && token == "Signed-off-by",
+                    check_signed_off_by && is_colon && token == "Signed-off-by",
                 ));
             } else if let Some((_, end, nonblank, _)) = current.as_mut() {
                 *end = start + line.len();
                 *nonblank |= line.chars().any(|c| !c.is_whitespace());
-            } else if policy.min_body_length.is_some() {
+            } else if min_body_length.is_some() {
                 body_counter.push_line(line, start);
             }
         }
@@ -286,14 +305,11 @@ pub fn check_message(text: &str, policy: &Policy) -> CheckResult {
                 has_signed_off_by = true;
             }
         }
-        if policy
-            .min_body_length
-            .is_some_and(|min| body_counter.chars < min)
-        {
+        if min_body_length.is_some_and(|min| body_counter.chars < min) {
             let (span_start, span_end) = body_counter
                 .span
                 .unwrap_or((title_start, title_start + title.len()));
-            ds.push_rule(
+            ds.push_rule_priority(
                 policy,
                 Diagnostic::new(
                     "commit.body.too_short",
@@ -304,8 +320,8 @@ pub fn check_message(text: &str, policy: &Policy) -> CheckResult {
             );
         }
     }
-    if policy.require_signed_off_by && !has_signed_off_by {
-        ds.push_rule(
+    if check_signed_off_by && !has_signed_off_by {
+        ds.push_rule_priority(
             policy,
             Diagnostic::new(
                 "commit.footer.signed_off_by_missing",
@@ -315,8 +331,8 @@ pub fn check_message(text: &str, policy: &Policy) -> CheckResult {
             .at(title_start, title_start + title.len()),
         );
     }
-    if !policy.require_ticket_prefixes.is_empty() && !has_ticket {
-        ds.push_rule(
+    if check_tickets && !has_ticket {
+        ds.push_rule_priority(
             policy,
             Diagnostic::new(
                 "commit.ticket.missing",

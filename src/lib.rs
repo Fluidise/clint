@@ -289,6 +289,26 @@ impl Diagnostics {
             Level::Error => self.push(d),
         }
     }
+    /// Push a post-loop policy-rule diagnostic, displacing a repeated
+    /// `commit.body.line_too_long` warning at the cap so line-level warning
+    /// saturation never masks whole-message diagnostics like `commit.body.too_short`.
+    pub(crate) fn push_rule_priority(&mut self, policy: &Policy, mut d: Diagnostic) {
+        match policy.level(d.code) {
+            Level::Off => {}
+            Level::Warning => {
+                d.severity = Severity::Warning;
+                if self.items.len() < DIAGNOSTIC_LIMIT {
+                    self.items.push(d);
+                } else if let Some(i) = self.items.iter().rposition(|w| {
+                    w.severity == Severity::Warning && w.code == "commit.body.line_too_long"
+                }) {
+                    self.items.remove(i);
+                    self.items.push(d);
+                }
+            }
+            Level::Error => self.push(d),
+        }
+    }
     pub(crate) fn result(
         self,
         success: Status,

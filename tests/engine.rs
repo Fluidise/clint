@@ -1160,6 +1160,57 @@ require-scope = true
             .all(|d| d.code == "commit.body.line_too_long" && d.severity == Severity::Warning)
     );
 
+    // 20 max-body-line-length warnings NEVER mask post-loop min-body-length warning.
+    let p_min_body_sat = prepare_policy(Some(
+        "[commit]\nversion=1\nmax-body-line-length=1\nmin-body-length=100\n",
+    ))
+    .unwrap();
+    let short_many_lines = format!("feat: x\n\n{}", "xx\n".repeat(20));
+    let r = check_message(&short_many_lines, &p_min_body_sat);
+    assert_eq!(r.status, Status::Valid);
+    assert_eq!(r.diagnostics.len(), DIAGNOSTIC_LIMIT);
+    assert!(!r.diagnostics_complete);
+    assert!(
+        r.diagnostics
+            .iter()
+            .any(|d| d.code == "commit.body.too_short" && d.severity == Severity::Warning)
+    );
+    assert_eq!(
+        r.diagnostics
+            .iter()
+            .filter(|d| d.code == "commit.body.line_too_long" && d.severity == Severity::Warning)
+            .count(),
+        DIAGNOSTIC_LIMIT - 1
+    );
+
+    // Disabled ("off") pattern and body rules skip scanning and emit no diagnostics, even on large inputs.
+    let patterns = (0..64)
+        .map(|i| format!("'{}{i:02}'", "!".repeat(126)))
+        .collect::<Vec<_>>()
+        .join(",");
+    let p_off = prepare_policy(Some(&format!(
+        "[commit]\nversion=1\n\
+         max-body-line-length=1\n\
+         min-body-length=100\n\
+         require-signed-off-by=true\n\
+         require-ticket-prefixes=[{patterns}]\n\
+         forbidden-title-words=[{patterns}]\n\
+         [commit.severity]\n\
+         'commit.body.line_too_long'='off'\n\
+         'commit.body.too_short'='off'\n\
+         'commit.footer.signed_off_by_missing'='off'\n\
+         'commit.ticket.missing'='off'\n\
+         'commit.title.forbidden_word'='off'\n"
+    )))
+    .unwrap();
+    let mut big_msg = String::from("feat: ");
+    big_msg.push_str(&"!".repeat(100_000));
+    big_msg.push_str("\n\n");
+    big_msg.push_str(&"!".repeat(100_000));
+    let r = check_message(&big_msg, &p_off);
+    assert_eq!(r.status, Status::Valid);
+    assert!(r.diagnostics.is_empty());
+
     // Composition with strip-comments: comments cannot satisfy governance rules, spans stay original.
     let p_strip = prepare_policy(Some(&format!("{full_cfg}strip-comments = true\n"))).unwrap();
     let commented = "# JIRA-1\n# Signed-off-by: Alice\n\nfeat: WIP Add.\n# ------------------------ >8 ------------------------\ndiff --git a/a b/a\n";
