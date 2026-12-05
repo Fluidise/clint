@@ -435,3 +435,202 @@ fn severity_table_rejects_specification_rules_and_bad_values() {
     let r = prepare_policy(Some("[commit]\nversion=1\nseverity='warning'")).unwrap_err();
     assert_eq!(r.diagnostics[0].code, "config.value.invalid");
 }
+
+#[test]
+fn strip_comments_config_and_or_semantics() {
+    for bad in [
+        "[commit]\nversion=1\nstrip-comments='true'",
+        "[commit]\nversion=1\nstrip-comments=1",
+    ] {
+        let r = prepare_policy(Some(bad)).unwrap_err();
+        assert_eq!(r.status, Status::Error, "{bad}");
+        assert_eq!(r.diagnostics[0].code, "config.value.invalid");
+        assert_eq!(
+            r.diagnostics[0].field,
+            Some(vec![
+                Field::Key("commit".into()),
+                Field::Key("strip-comments".into()),
+            ])
+        );
+    }
+
+    let verbose = "feat: add search\n# comment\n# ------------------------ >8 ------------------------\ndiff --git a/x b/x\n";
+    let default_policy = policy();
+    assert_eq!(
+        check_message(verbose, &default_policy).status,
+        Status::Invalid
+    );
+    assert_eq!(
+        check_message(verbose, &default_policy.with_strip_comments()).status,
+        Status::Valid
+    );
+
+    let cfg_false = prepare_policy(Some("[commit]\nversion=1\nstrip-comments=false")).unwrap();
+    assert_eq!(check_message(verbose, &cfg_false).status, Status::Invalid);
+    assert_eq!(
+        check_message(verbose, &cfg_false.with_strip_comments()).status,
+        Status::Valid
+    );
+
+    let cfg_true = prepare_policy(Some("[commit]\nversion=1\nstrip-comments=true")).unwrap();
+    assert_eq!(check_message(verbose, &cfg_true).status, Status::Valid);
+    assert_eq!(
+        check_message(verbose, &cfg_true.with_strip_comments()).status,
+        Status::Valid
+    );
+}
+
+#[test]
+fn strip_comments_leading_blanks_scissors_and_original_spans() {
+    let p = prepare_policy(Some(
+        "[commit]\nversion=1\nallowed-types=['feat']\nallowed-scopes=['cli']\nmax-title-length=12\nstrip-comments=true",
+    ))
+    .unwrap();
+
+    // Leading comments and exposed leading blank lines (LF and CRLF) are dropped.
+    for msg in [
+        "# leading\nfeat(cli): a\n",
+        "# leading\n\n# second\n\nfeat(cli): a\n",
+        "# leading\r\n\r\nfeat(cli): a\r\n",
+    ] {
+        assert_eq!(check_message(msg, &p).status, Status::Valid, "{msg:?}");
+    }
+
+    // Leading blank line without a leading '#' comment remains invalid at [0..0).
+    let r = check_message("\nfeat(cli): a", &p);
+    assert_eq!(r.status, Status::Invalid);
+    assert_eq!(r.diagnostics[0].code, "commit.header.invalid");
+    assert_eq!(r.diagnostics[0].span, Some(Span { start: 0, end: 0 }));
+
+    // Title diagnostics keep exact original byte offsets after leading comments.
+    let bad_title = "# é\n\nFIX(api): too long title\n";
+    let r = check_message(bad_title, &p);
+    assert_eq!(r.status, Status::Invalid);
+    let title_offset = bad_title.find("FIX").unwrap();
+    assert_eq!(r.diagnostics[0].code, "commit.type.case");
+    assert_eq!(
+        r.diagnostics[0].span,
+        Some(Span {
+            start: title_offset,
+            end: title_offset + 3
+        })
+    );
+    assert_eq!(r.diagnostics[1].code, "commit.scope.not_allowed");
+    assert_eq!(
+        r.diagnostics[1].span,
+        Some(Span {
+            start: title_offset + 4,
+            end: title_offset + 7
+        })
+    );
+    assert_eq!(r.diagnostics[2].code, "commit.title.too_long");
+    assert_eq!(
+        r.diagnostics[2].span,
+        Some(Span {
+            start: title_offset,
+            end: title_offset + "FIX(api): too long title".len()
+        })
+    );
+
+    let temp_msg = "# note\n\nfixup! feat: a\n";
+    let r = check_message(temp_msg, &p);
+    assert_eq!(r.diagnostics[0].code, "commit.temporary.not_allowed");
+    let span = r.diagnostics[0].span.as_ref().unwrap();
+    assert_eq!(&temp_msg[span.start..span.end], "fixup! feat: a");
+
+    // Empty stripped messages report commit.header.invalid at [0..0).
+    for empty in [
+        "# only comment\n",
+        "# c1\n\n# c2\n\n",
+        "# ------------------------ >8 ------------------------\nfeat(cli): a\n",
+        "#\t---- >8 ----  \t\nfeat(cli): a\n",
+    ] {
+        let r = check_message(empty, &p);
+        assert_eq!(r.status, Status::Invalid, "{empty:?}");
+        assert_eq!(r.diagnostics.len(), 1);
+        assert_eq!(r.diagnostics[0].code, "commit.header.invalid");
+        assert_eq!(r.diagnostics[0].span, Some(Span { start: 0, end: 0 }));
+    }
+
+    // Near-miss scissors lines are ordinary comments (do not truncate following content).
+    for not_scissors in [
+        "# --- >8 ----\nfeat(cli): a\n",
+        "# ---- >8 ---\nfeat(cli): a\n",
+        "# ---- >8 ---- extra\nfeat(cli): a\n",
+    ] {
+        assert_eq!(
+            check_message(not_scissors, &p).status,
+            Status::Valid,
+            "{not_scissors:?}"
+        );
+    }
+
+    // Indented '#' is not a comment.
+    let indented = "feat(cli): a\n # not a comment\n";
+    let r = check_message(indented, &p);
+    assert_eq!(r.status, Status::Invalid);
+    assert_eq!(r.diagnostics[0].code, "commit.body.invalid");
+    let span = r.diagnostics[0].span.as_ref().unwrap();
+    assert_eq!(&indented[span.start..span.end], " # not a comment");
+}
+
+#[test]
+fn strip_comments_footers_merges_reverts_and_raw_limits() {
+    let p = policy().with_strip_comments();
+
+    // '#' between a footer and its continuation is skipped.
+    assert_eq!(
+        check_message("feat: a\n\nRefs #\n# comment\ncontinued\n", &p).status,
+        Status::Valid
+    );
+    let blank_cont = "feat: a\n\nRefs #\n# comment\n   \n# tail\n";
+    let r = check_message(blank_cont, &p);
+    assert_eq!(r.status, Status::Invalid);
+    assert_eq!(r.diagnostics.len(), 1);
+    assert_eq!(r.diagnostics[0].code, "commit.footer.invalid");
+    let span = r.diagnostics[0].span.as_ref().unwrap();
+    assert_eq!(&blank_cont[span.start..span.end], "Refs #\n# comment\n   ");
+
+    let trailing_comment = "feat: a\n\nRefs #\n\n# comment\n";
+    let r = check_message(trailing_comment, &p);
+    assert_eq!(r.diagnostics[0].code, "commit.footer.invalid");
+    let span = r.diagnostics[0].span.as_ref().unwrap();
+    assert_eq!(&trailing_comment[span.start..span.end], "Refs #");
+
+    // Ignored merges/reverts work after stripping leading/trailing comments.
+    assert_eq!(
+        check_message("# note\n\nMerge branch 'topic'\n# tail\n", &p).reason,
+        Some("merge.git")
+    );
+    let revert = format!(
+        "# note\n\nRevert \"feat: a\"\n\nThis reverts commit {}.\n\n# Please enter...\n",
+        "a".repeat(40)
+    );
+    assert_eq!(check_message(&revert, &p).reason, Some("revert.git"));
+
+    // Raw NUL, bare CR, and 1 MiB checks still run BEFORE stripping (even after scissors).
+    for bad in [
+        "feat: a\n# ---- >8 ----\n\0",
+        "feat: a\n# ---- >8 ----\n\rx",
+    ] {
+        let r = check_message(bad, &p);
+        assert_eq!(r.status, Status::Error, "{bad:?}");
+        assert_eq!(r.diagnostics[0].code, "input.content.unsupported");
+    }
+    let mut oversize = "feat: a\n# ---- >8 ----\n".to_string();
+    oversize.push_str(&"x".repeat(INPUT_LIMIT - oversize.len() + 1));
+    let r = check_message(&oversize, &p);
+    assert_eq!(r.status, Status::Error);
+    assert_eq!(r.diagnostics[0].code, "input.limit_exceeded");
+
+    // Streaming 1 MiB newline-only inputs complete cleanly without per-line Vec allocation.
+    let newlines_only = "\n".repeat(INPUT_LIMIT);
+    let r = check_message(&newlines_only, &p);
+    assert_eq!(r.status, Status::Invalid);
+    assert_eq!(r.diagnostics[0].code, "commit.header.invalid");
+    assert_eq!(r.diagnostics[0].span, Some(Span { start: 0, end: 0 }));
+
+    let mut valid_newlines = "feat: a\n\n".to_string();
+    valid_newlines.push_str(&"\n".repeat(INPUT_LIMIT - valid_newlines.len()));
+    assert_eq!(check_message(&valid_newlines, &p).status, Status::Valid);
+}

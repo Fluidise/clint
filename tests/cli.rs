@@ -123,6 +123,18 @@ fn arguments_never_read_or_wait_and_errors_always_json() {
         vec!["--config="],
         vec!["--stdin=true"],
         vec!["--stdin", "--human=true"],
+        vec!["--strip-comments"],
+        vec!["--stdin", "--strip-comments"],
+        vec!["--stdin", "--defaults", "--strip-comments=true"],
+        vec!["--stdin", "--defaults", "--strip-comments="],
+        vec![
+            "--stdin",
+            "--defaults",
+            "--strip-comments",
+            "--strip-comments",
+        ],
+        vec!["--help", "--strip-comments"],
+        vec!["--version", "--strip-comments"],
         vec!["--stdin", "--json"],
         vec!["--help", "--version"],
         vec!["--help", "--human"],
@@ -608,6 +620,7 @@ fn generated_hook_preserves_defaults_and_ignores_root_configuration() {
                     OsStr::new("--file"),
                     message,
                     OsStr::new("--defaults"),
+                    OsStr::new("--strip-comments"),
                     OsStr::new("--human"),
                 ])
                 .output()
@@ -727,4 +740,200 @@ fn generated_hook_selects_binary_without_git_and_preserves_build_fallback() {
     assert_eq!(out.stdout, b"");
     assert_eq!(out.stderr, b"");
     assert!(!t.0.join(".git/hooks/commit-msg").exists());
+}
+
+#[test]
+fn strip_comments_cli_flag_config_or_and_raw_limits() {
+    let t = Temp::new();
+    let verbose = b"# leading comment\n\nfeat: add search\n\n# Please enter the commit message.\n# ------------------------ >8 ------------------------\ndiff --git a/a b/a\n+hello\n";
+    let v = json(
+        &invoke(
+            &t.0,
+            &["--stdin", "--defaults", "--strip-comments"],
+            Some(verbose),
+        ),
+        0,
+    );
+    assert_eq!(v["status"], "valid");
+    assert_eq!(v["diagnostics"], serde_json::json!([]));
+
+    // Logical OR between CLI --strip-comments and [commit] strip-comments.
+    fs::write(
+        t.0.join("strip-false.toml"),
+        "[commit]\nversion=1\nstrip-comments=false\n",
+    )
+    .unwrap();
+    fs::write(
+        t.0.join("strip-true.toml"),
+        "[commit]\nversion=1\nstrip-comments=true\n",
+    )
+    .unwrap();
+    assert_eq!(
+        json(
+            &invoke(
+                &t.0,
+                &["--stdin", "--config", "strip-false.toml"],
+                Some(verbose)
+            ),
+            1,
+        )["status"],
+        "invalid"
+    );
+    assert_eq!(
+        json(
+            &invoke(
+                &t.0,
+                &[
+                    "--stdin",
+                    "--config",
+                    "strip-false.toml",
+                    "--strip-comments"
+                ],
+                Some(verbose),
+            ),
+            0,
+        )["status"],
+        "valid"
+    );
+    assert_eq!(
+        json(
+            &invoke(
+                &t.0,
+                &["--stdin", "--config", "strip-true.toml"],
+                Some(verbose)
+            ),
+            0,
+        )["status"],
+        "valid"
+    );
+    assert_eq!(
+        json(
+            &invoke(
+                &t.0,
+                &["--stdin", "--config", "strip-true.toml", "--strip-comments"],
+                Some(verbose),
+            ),
+            0,
+        )["status"],
+        "valid"
+    );
+
+    // Invalid message after leading comment preserves exact original byte span in JSON & --human.
+    let invalid_msg = "# comment\n\nbad header\n# ---- >8 ----\ndiff\n";
+    fs::write(t.0.join("COMMIT_EDITMSG"), invalid_msg).unwrap();
+    let v = json(
+        &invoke(
+            &t.0,
+            &["--file", "COMMIT_EDITMSG", "--defaults", "--strip-comments"],
+            None,
+        ),
+        1,
+    );
+    assert_eq!(v["diagnostics"][0]["code"], "commit.header.invalid");
+    assert_eq!(
+        v["diagnostics"][0]["span"],
+        serde_json::json!({"start": 11, "end": 21})
+    );
+    assert_eq!(
+        fs::read_to_string(t.0.join("COMMIT_EDITMSG")).unwrap(),
+        invalid_msg
+    );
+    let human = invoke(
+        &t.0,
+        &[
+            "--file",
+            "COMMIT_EDITMSG",
+            "--defaults",
+            "--strip-comments",
+            "--human",
+        ],
+        None,
+    );
+    assert_eq!(human.status.code(), Some(1));
+    assert_eq!(human.stdout, b"invalid\n");
+    assert!(
+        human
+            .stderr
+            .starts_with(b"error commit.header.invalid [11..21): ")
+    );
+
+    // Raw UTF-8 and 1 MiB checks run before stripping, even after a scissors line.
+    let bad_utf8 = b"feat: ok\n# ---- >8 ----\n\xff";
+    assert_eq!(
+        json(
+            &invoke(
+                &t.0,
+                &["--stdin", "--defaults", "--strip-comments"],
+                Some(bad_utf8)
+            ),
+            2,
+        )["diagnostics"][0]["code"],
+        "input.encoding.invalid"
+    );
+    let mut oversize = b"feat: ok\n# ---- >8 ----\n".to_vec();
+    oversize.resize(fluidise_clint::INPUT_LIMIT + 1, b'x');
+    assert_eq!(
+        json(
+            &invoke(
+                &t.0,
+                &["--stdin", "--defaults", "--strip-comments"],
+                Some(&oversize)
+            ),
+            2,
+        )["diagnostics"][0]["code"],
+        "input.limit_exceeded"
+    );
+}
+
+#[test]
+fn install_hooks_script_handles_verbose_git_commit_messages() {
+    let t = Temp::new();
+    t.git();
+    fs::create_dir(t.0.join(".git/hooks")).unwrap();
+    hook_linter(&t.0, "release");
+    let installer = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/install-hooks.sh");
+    let install = Command::new("bash")
+        .arg(&installer)
+        .current_dir(&t.0)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .output()
+        .unwrap();
+    assert!(install.status.success(), "{install:?}");
+
+    let hook = t.0.join(".git/hooks/commit-msg");
+    assert!(hook.exists());
+
+    let valid_msg = t.0.join("COMMIT_EDITMSG_VALID");
+    fs::write(
+        &valid_msg,
+        "feat(cli): support verbose commits\n\n# Please enter the commit message for your changes.\n# ------------------------ >8 ------------------------\ndiff --git a/src/main.rs b/src/main.rs\n+fn main() {}\n",
+    )
+    .unwrap();
+    let ok = Command::new(&hook)
+        .arg(&valid_msg)
+        .current_dir(&t.0)
+        .output()
+        .unwrap();
+    assert_eq!(ok.status.code(), Some(0), "{ok:?}");
+    assert_eq!(ok.stdout, b"valid\n");
+    assert_eq!(ok.stderr, b"");
+
+    let invalid_msg = t.0.join("COMMIT_EDITMSG_INVALID");
+    fs::write(
+        &invalid_msg,
+        "# leading comment\n\nnot conventional\n# ------------------------ >8 ------------------------\ndiff --git a/a b/a\n",
+    )
+    .unwrap();
+    let fail = Command::new(&hook)
+        .arg(&invalid_msg)
+        .current_dir(&t.0)
+        .output()
+        .unwrap();
+    assert_eq!(fail.status.code(), Some(1), "{fail:?}");
+    assert_eq!(fail.stdout, b"invalid\n");
+    assert!(
+        fail.stderr
+            .starts_with(b"error commit.header.invalid [19..35): ")
+    );
 }

@@ -33,7 +33,7 @@ else
     LINTER="$REPO_ROOT/target/debug/fluidise-clint"
 fi
 
-if ! "$LINTER" --file "$COMMIT_MSG_FILE" --defaults --human; then
+if ! "$LINTER" --file "$COMMIT_MSG_FILE" --defaults --strip-comments --human; then
     echo "" >&2
     echo "❌ Commit rejected by fluidise-clint." >&2
     echo "Please update your commit message to adhere to Conventional Commits." >&2

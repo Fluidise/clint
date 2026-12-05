@@ -53,7 +53,7 @@ max-title-length = 72
 * Les **violations de la spécification Conventional Commits** (`commit.header.invalid`, `commit.type.case`, `commit.body.invalid`, `commit.footer.invalid`) restent toujours des erreurs : les affaiblir rendrait le message non analysable par les outils en aval (changelog, bump). Les cibler dans `[commit.severity]` est une erreur de configuration (exit 2).
 * Un code inconnu ou une valeur hors de l'énumération est une erreur de configuration.
 * `"off"` désactive la règle. Un réglage `"off"` pour une règle sans paramètre actif (ex. `title.too_long` sans `max-title-length`) n'a pas d'effet et n'est pas une erreur.
-* Pas de surcharge en ligne de commande : conformément à l'[ADR 0002](0002-explicit-policy-selection.md), la politique vient exclusivement de `--config` ou `--defaults`. Un appelant qui veut une politique différente (hook local vs CI) passe un autre fichier.
+* Pas de surcharge de règles de politique en ligne de commande : conformément à l'[ADR 0002](0002-explicit-policy-selection.md), la politique vient exclusivement de `--config` ou `--defaults`. Un appelant qui veut une politique différente (hook local vs CI) passe un autre fichier. L'option `--strip-comments` fait exception par nature : il s'agit d'un drapeau de prétraitement d'entrée (compatible avec `--defaults` et `--config`, combiné par OU logique avec `[commit] strip-comments`), distinct de toute surcharge de règle ou de sévérité.
 
 ### 2.3 Compatibilité
 

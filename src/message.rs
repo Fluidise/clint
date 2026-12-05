@@ -36,15 +36,8 @@ pub fn check_message(text: &str, policy: &Policy) -> CheckResult {
     // Content validation above makes trimming CR/LF equivalent to dropping
     // trailing empty lines. Keep offsets in the original text; do not allocate
     // one entry per line for newline-heavy inputs.
-    let mut lines = text
-        .trim_end_matches(['\r', '\n'])
-        .split('\n')
-        .scan(0, |offset, line| {
-            let item = (line.strip_suffix('\r').unwrap_or(line), *offset);
-            *offset += line.len() + 1;
-            Some(item)
-        });
-    let title = lines.next().unwrap_or(("", 0)).0;
+    let mut lines = Lines::new(text, policy.strip_comments);
+    let (title, title_start) = lines.next().unwrap_or(("", 0));
     if let Some(reason) = ignored(title, lines.clone().map(|(line, _)| line), policy) {
         return CheckResult {
             status: Status::Ignored,
@@ -76,7 +69,7 @@ pub fn check_message(text: &str, policy: &Policy) -> CheckResult {
                 "Temporary commit messages are not allowed.",
                 Source::Message,
             )
-            .at(0, title.len()),
+            .at(title_start, title_start + title.len()),
         );
         if level == Level::Warning {
             return ds.result(Status::Valid, Status::Invalid, summary());
@@ -91,7 +84,7 @@ pub fn check_message(text: &str, policy: &Policy) -> CheckResult {
                         "Commit types must be lowercase ASCII.",
                         Source::Message,
                     )
-                    .at(0, kind.len()),
+                    .at(title_start, title_start + kind.len()),
                 );
             } else if !policy.is_allowed_type(kind) {
                 ds.push_rule(
@@ -101,7 +94,7 @@ pub fn check_message(text: &str, policy: &Policy) -> CheckResult {
                         "Commit type is not allowed.",
                         Source::Message,
                     )
-                    .at(0, kind.len()),
+                    .at(title_start, title_start + kind.len()),
                 );
             }
             if let (Some(scope), Some(allowed)) = (scope, &policy.allowed_scopes)
@@ -114,7 +107,10 @@ pub fn check_message(text: &str, policy: &Policy) -> CheckResult {
                         "Commit scope is not allowed.",
                         Source::Message,
                     )
-                    .at(kind.len() + 1, kind.len() + 1 + scope.len()),
+                    .at(
+                        title_start + kind.len() + 1,
+                        title_start + kind.len() + 1 + scope.len(),
+                    ),
                 );
             }
         } else {
@@ -124,7 +120,7 @@ pub fn check_message(text: &str, policy: &Policy) -> CheckResult {
                     "Expected type, optional scope/!, colon, space and a nonblank description.",
                     Source::Message,
                 )
-                .at(0, title.len()),
+                .at(title_start, title_start + title.len()),
             );
         }
     }
@@ -139,7 +135,7 @@ pub fn check_message(text: &str, policy: &Policy) -> CheckResult {
                 "Commit title exceeds the configured length.",
                 Source::Message,
             )
-            .at(0, title.len()),
+            .at(title_start, title_start + title.len()),
         );
     }
     if let Some((s, i)) = lines.next().filter(|(s, _)| !s.is_empty()) {
@@ -202,6 +198,134 @@ pub fn check_message(text: &str, policy: &Policy) -> CheckResult {
         }
     }
     ds.result(Status::Valid, Status::Invalid, summary())
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum LeadingState {
+    BeforeContent,
+    AfterLeadingComment,
+    Started,
+}
+
+#[derive(Clone)]
+struct Lines<'a> {
+    rest: &'a str,
+    offset: usize,
+    strip_comments: bool,
+    leading: LeadingState,
+    next_content_at: usize,
+    done: bool,
+}
+
+impl<'a> Lines<'a> {
+    fn new(text: &'a str, strip_comments: bool) -> Self {
+        let rest = if strip_comments {
+            text
+        } else {
+            text.trim_end_matches(['\r', '\n'])
+        };
+        Self {
+            rest,
+            offset: 0,
+            strip_comments,
+            leading: LeadingState::BeforeContent,
+            next_content_at: 0,
+            done: false,
+        }
+    }
+
+    fn next_raw(&mut self) -> Option<(&'a str, usize)> {
+        if self.done {
+            return None;
+        }
+        let start = self.offset;
+        if let Some(nl) = self.rest.find('\n') {
+            let raw = &self.rest[..nl];
+            self.rest = &self.rest[nl + 1..];
+            self.offset += nl + 1;
+            Some((raw.strip_suffix('\r').unwrap_or(raw), start))
+        } else {
+            let raw = self.rest;
+            self.rest = "";
+            self.done = true;
+            Some((raw.strip_suffix('\r').unwrap_or(raw), start))
+        }
+    }
+
+    fn find_next_content(&self) -> Option<usize> {
+        let mut probe = self.clone();
+        while let Some((line, start)) = probe.next_raw() {
+            if is_scissors_line(line) {
+                return None;
+            }
+            if line.starts_with('#') || line.is_empty() {
+                continue;
+            }
+            return Some(start);
+        }
+        None
+    }
+}
+
+impl<'a> Iterator for Lines<'a> {
+    type Item = (&'a str, usize);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if !self.strip_comments {
+            return self.next_raw();
+        }
+        while let Some((line, start)) = self.next_raw() {
+            if is_scissors_line(line) {
+                self.done = true;
+                return None;
+            }
+            if line.starts_with('#') {
+                if self.leading == LeadingState::BeforeContent {
+                    self.leading = LeadingState::AfterLeadingComment;
+                }
+                continue;
+            }
+            if line.is_empty() {
+                if self.leading == LeadingState::AfterLeadingComment {
+                    continue;
+                }
+                if start >= self.next_content_at {
+                    if let Some(pos) = self.find_next_content() {
+                        self.next_content_at = pos;
+                    } else {
+                        self.done = true;
+                        return None;
+                    }
+                }
+            }
+            self.leading = LeadingState::Started;
+            return Some((line, start));
+        }
+        None
+    }
+}
+
+fn is_scissors_line(line: &str) -> bool {
+    let Some(rest) = line.strip_prefix('#') else {
+        return false;
+    };
+    let Some(rest) = rest.strip_prefix(' ').or_else(|| rest.strip_prefix('\t')) else {
+        return false;
+    };
+    let left_dashes = rest.bytes().take_while(|&b| b == b'-').count();
+    if left_dashes < 4 {
+        return false;
+    }
+    let Some(rest) = rest[left_dashes..].strip_prefix(" >8 ") else {
+        return false;
+    };
+    let right_dashes = rest.bytes().take_while(|&b| b == b'-').count();
+    if right_dashes < 4 {
+        return false;
+    }
+    rest[right_dashes..]
+        .bytes()
+        .all(|b| b == b' ' || b == b'\t')
 }
 fn header(title: &str) -> Option<(&str, Option<&str>)> {
     if !title.contains(": ") {
