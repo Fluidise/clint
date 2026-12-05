@@ -179,13 +179,17 @@ attests every `.tar.gz`, `.zip`, and `SHA256SUMS` before `gh release create`.
 Once the GitHub Release succeeds, downstream jobs publish `fluidise-clint` to
 `crates.io` via OIDC Trusted Publishing (`cargo publish --locked`, no long-lived
 `CARGO_REGISTRY_TOKEN` secret) and open an update PR on `Fluidise/homebrew-tap`
-(reading `SHA256SUMS` directly from the published GitHub Release and failing
-closed if `HOMEBREW_TAP_TOKEN` is absent). Because `crates.io` requires a crate
-to already exist before Trusted Publishing can be bound, the very first
-publication of `fluidise-clint` must be bootstrapped once manually with a
-short-lived API token, followed by configuring Trusted Publishing for
-`Fluidise/clint` (`.github/workflows/release.yml`) and revoking the token.
-Manual `workflow_dispatch` runs must target the release tag ref itself
+(downloading `SHA256SUMS` from the published GitHub Release, verifying its SLSA
+attestation with `gh attestation verify`, preserving any existing commits on the
+bump branch without force-pushing, and failing closed if `HOMEBREW_TAP_TOKEN` is
+absent). Because `crates.io` requires a crate to already exist before Trusted
+Publishing can be bound, the very first publication of `fluidise-clint` must be
+bootstrapped once manually with a short-lived API token (either publishing
+`0.2.0` directly or bootstrapping `0.1.0`), followed by configuring Trusted
+Publishing for `Fluidise/clint` (`.github/workflows/release.yml`) and revoking
+the token; `publish-crates-io` checks `crates.io` first and skips idempotently
+if that exact release version is already published (HTTP 200). Manual
+`workflow_dispatch` runs must target the release tag ref itself
 (`refs/tags/vX.Y.Z`) so SLSA attestations match the exact release commit.
 
 ### Release 0.1.0 historical evidence

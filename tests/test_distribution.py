@@ -443,21 +443,34 @@ class ArchiveTests(unittest.TestCase):
         self.assertIn("release-assets/*.zip", workflow)
         self.assertIn("release-assets/SHA256SUMS", workflow)
         self.assertIn("publish-crates-io:", workflow)
+        self.assertIn("https://crates.io/api/v1/crates/fluidise-clint/${VERSION}", workflow)
+        self.assertIn("already_published=true", workflow)
         self.assertIn("rust-lang/crates-io-auth-action@", workflow)
         self.assertIn("cargo publish --locked", workflow)
         self.assertNotIn("secrets.CARGO_REGISTRY_TOKEN", workflow)
         self.assertIn("publish-homebrew-pr:", workflow)
+        self.assertIn("attestations: read", workflow)
         self.assertIn("HOMEBREW_TAP_TOKEN", workflow)
         self.assertIn('if [ -z "$HOMEBREW_TAP_TOKEN" ]; then', workflow)
         self.assertIn("homebrew-formula", workflow)
         # Guard against workflow_dispatch attesting a non-tag commit (e.g. main).
         self.assertIn('if os.environ["GITHUB_REF"] != f"refs/tags/{tag}" or os.environ["GITHUB_SHA"] != sha:', workflow)
-        # Homebrew job must read SHA256SUMS from the published GitHub Release, not an expiring artifact.
+        # Homebrew job must read SHA256SUMS from the published GitHub Release and verify its SLSA attestation.
         self.assertIn('gh release download "$TAG"', workflow)
+        self.assertIn('gh attestation verify "$RUNNER_TEMP/release-checksums/SHA256SUMS"', workflow)
+        self.assertIn('--source-ref "refs/tags/${TAG}"', workflow)
+        self.assertIn('--source-digest "${SHA}"', workflow)
+        self.assertLess(
+            workflow.index('gh attestation verify "$RUNNER_TEMP/release-checksums/SHA256SUMS"'),
+            workflow.index("homebrew-formula"),
+        )
         self.assertNotIn("clint-release-checksums", workflow)
-        # Homebrew PR retry must resolve remote branch SHA for --force-with-lease on shallow checkouts.
+        # Homebrew PR retry must fetch existing bump branch before rendering and push without force.
         self.assertIn('git ls-remote --heads origin "refs/heads/${BRANCH}"', workflow)
-        self.assertIn('--force-with-lease="refs/heads/${BRANCH}:${remote_sha}"', workflow)
+        self.assertIn('git fetch --depth=1 origin "refs/heads/${BRANCH}"', workflow)
+        self.assertIn('git status --porcelain -- Formula/fluidise-clint.rb', workflow)
+        self.assertIn('git push origin "HEAD:${BRANCH}"', workflow)
+        self.assertNotIn("--force", workflow)
         # Every GitHub Action in release.yml must be pinned to a 40-char commit SHA.
         uses = re.findall(r"uses:\s*(\S+)", workflow)
         self.assertTrue(uses)

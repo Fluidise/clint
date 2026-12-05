@@ -220,6 +220,7 @@ jobs:
   # crates.io Trusted Publishing requires the crate to already exist on crates.io.
   # Bootstrap once manually with a short-lived API token, configure Trusted Publishing
   # for Fluidise/clint (.github/workflows/release.yml), then revoke the token.
+  # If this exact version is already published, this job skips publication idempotently.
   publish-crates-io:
     name: Publish crate to crates.io
     needs: [source, publish]
@@ -229,20 +230,42 @@ jobs:
       contents: read
       id-token: write
     steps:
+      - name: Check whether this version is already published on crates.io
+        id: crates-check
+        env:
+          VERSION: ${{ needs.source.outputs.version }}
+        run: |
+          status="$(curl -sS -o /dev/null -w '%{http_code}' \
+            -H 'User-Agent: fluidise-clint-release (https://github.com/Fluidise/clint)' \
+            "https://crates.io/api/v1/crates/fluidise-clint/${VERSION}")"
+          if [ "$status" = "200" ]; then
+            echo "fluidise-clint ${VERSION} is already published on crates.io; skipping publish."
+            echo "already_published=true" >> "$GITHUB_OUTPUT"
+          elif [ "$status" = "404" ]; then
+            echo "already_published=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::Unexpected HTTP status ${status} querying crates.io for fluidise-clint ${VERSION}."
+            exit 1
+          fi
+
       - name: Checkout immutable release source
+        if: steps.crates-check.outputs.already_published != 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
           ref: ${{ needs.source.outputs.sha }}
 
       - name: Install declared Rust toolchain
+        if: steps.crates-check.outputs.already_published != 'true'
         run: rustup show active-toolchain || rustup toolchain install
 
       - name: Authenticate with crates.io via OIDC
+        if: steps.crates-check.outputs.already_published != 'true'
         id: crates-auth
         uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
 
       - name: Publish crate to crates.io
+        if: steps.crates-check.outputs.already_published != 'true'
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.crates-auth.outputs.token }}
         run: cargo publish --locked
@@ -254,6 +277,7 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read
+      attestations: read
     env:
       PYTHONDONTWRITEBYTECODE: '1'
     steps:
@@ -290,6 +314,18 @@ jobs:
             --pattern SHA256SUMS \
             --dir "$RUNNER_TEMP/release-checksums"
 
+      - name: Verify SLSA attestation of SHA256SUMS
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.source.outputs.tag }}
+          SHA: ${{ needs.source.outputs.sha }}
+        run: |
+          gh attestation verify "$RUNNER_TEMP/release-checksums/SHA256SUMS" \
+            --repo "$GITHUB_REPOSITORY" \
+            --signer-workflow "${GITHUB_REPOSITORY}/.github/workflows/release.yml" \
+            --source-ref "refs/tags/${TAG}" \
+            --source-digest "${SHA}"
+
       - name: Checkout Fluidise/homebrew-tap
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -297,6 +333,20 @@ jobs:
           token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
           path: homebrew-tap
           persist-credentials: true
+
+      - name: Prepare Homebrew tap branch
+        working-directory: homebrew-tap
+        env:
+          TAG: ${{ needs.source.outputs.tag }}
+        run: |
+          BRANCH="bump-fluidise-clint-${TAG}"
+          remote_sha="$(git ls-remote --heads origin "refs/heads/${BRANCH}" | awk '{print $1}')"
+          if [ -n "$remote_sha" ]; then
+            git fetch --depth=1 origin "refs/heads/${BRANCH}"
+            git checkout -B "$BRANCH" FETCH_HEAD
+          else
+            git checkout -B "$BRANCH"
+          fi
 
       - name: Render updated Homebrew formula
         env:
@@ -312,32 +362,27 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
           TAG: ${{ needs.source.outputs.tag }}
-          VERSION: ${{ needs.source.outputs.version }}
         run: |
           BRANCH="bump-fluidise-clint-${TAG}"
-          if git diff --quiet Formula/fluidise-clint.rb; then
+          if [ -z "$(git status --porcelain -- Formula/fluidise-clint.rb)" ]; then
             echo "Formula/fluidise-clint.rb is already up to date for ${TAG}."
-            exit 0
-          fi
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git checkout -B "$BRANCH"
-          git add Formula/fluidise-clint.rb
-          git commit -m "chore(homebrew): update fluidise-clint to ${TAG}"
-          remote_sha="$(git ls-remote --heads origin "refs/heads/${BRANCH}" | awk '{print $1}')"
-          if [ -n "$remote_sha" ]; then
-            git push --force-with-lease="refs/heads/${BRANCH}:${remote_sha}" origin "HEAD:${BRANCH}"
           else
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add Formula/fluidise-clint.rb
+            git commit -m "chore(homebrew): update fluidise-clint to ${TAG}"
             git push origin "HEAD:${BRANCH}"
           fi
           existing_pr="$(gh pr list --repo Fluidise/homebrew-tap --head "$BRANCH" --state open --json number --jq '.[0].number // empty')"
           if [ -z "$existing_pr" ]; then
-            gh pr create \
-              --repo Fluidise/homebrew-tap \
-              --head "$BRANCH" \
-              --base main \
-              --title "chore(homebrew): update fluidise-clint to ${TAG}" \
-              --body "Automated Homebrew formula update for \`fluidise-clint\` ${TAG} from GitHub Releases (https://github.com/Fluidise/clint/releases/tag/${TAG})."
+            if [ -n "$(git ls-remote --heads origin "refs/heads/${BRANCH}")" ]; then
+              gh pr create \
+                --repo Fluidise/homebrew-tap \
+                --head "$BRANCH" \
+                --base main \
+                --title "chore(homebrew): update fluidise-clint to ${TAG}" \
+                --body "Automated Homebrew formula update for \`fluidise-clint\` ${TAG} from GitHub Releases (https://github.com/Fluidise/clint/releases/tag/${TAG})."
+            fi
           else
-            echo "Updated existing Homebrew tap PR #${existing_pr}."
+            echo "Homebrew tap PR #${existing_pr} is up to date."
           fi
