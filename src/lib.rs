@@ -195,6 +195,7 @@ pub struct Policy {
     max_title_length: Option<u64>,
     ignore_merges: bool,
     ignore_reverts: bool,
+    strip_comments: bool,
     levels: [Level; TUNABLE_CODES.len()],
     summary: ConfigurationSummary,
 }
@@ -202,6 +203,13 @@ impl Policy {
     #[must_use]
     pub fn configuration(&self) -> &ConfigurationSummary {
         &self.summary
+    }
+
+    /// Return a copy of this policy with Git comment and scissors stripping enabled.
+    #[must_use]
+    pub fn with_strip_comments(mut self) -> Self {
+        self.strip_comments = true;
+        self
     }
 
     pub(crate) fn is_allowed_type(&self, kind: &str) -> bool {

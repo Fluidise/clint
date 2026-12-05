@@ -151,4 +151,44 @@ proptest! {
             _ => unreachable!(),
         }
     }
+
+    #[test]
+    fn strip_comments_preserves_invariants_and_original_spans(
+        lines in prop::collection::vec(
+            prop_oneof![
+                "# [^\0\r\n]{0,32}",
+                Just("# ------------------------ >8 ------------------------".to_string()),
+                Just(String::new()),
+                "\\PC{0,64}",
+            ],
+            0..24,
+        ),
+        crlf in any::<bool>(),
+    ) {
+        let sep = if crlf { "\r\n" } else { "\n" };
+        let input = lines.join(sep);
+        let policy = prepare_policy(Some("[commit]\nversion = 1\nstrip-comments = true\n"))
+            .expect("strip-comments policy is valid");
+        let result = check_message(&input, &policy);
+
+        prop_assert!(result.diagnostics.len() <= DIAGNOSTIC_LIMIT);
+        for diag in &result.diagnostics {
+            prop_assert!(diag.message.chars().count() <= DIAGNOSTIC_TEXT_LIMIT);
+            if let Some(span) = &diag.span {
+                prop_assert!(span.start <= span.end && span.end <= input.len());
+                prop_assert!(input.is_char_boundary(span.start));
+                prop_assert!(input.is_char_boundary(span.end));
+            }
+        }
+
+        let has_error = result.diagnostics.iter().any(|d| d.severity == Severity::Error);
+        match result.status {
+            Status::Valid => prop_assert!(!has_error),
+            Status::Ignored => {
+                prop_assert!(result.diagnostics.is_empty());
+                prop_assert!(result.reason.is_some());
+            }
+            Status::Invalid | Status::Error => prop_assert!(has_error),
+        }
+    }
 }

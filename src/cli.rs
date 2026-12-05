@@ -14,6 +14,7 @@ pub(crate) enum Action {
         file: Option<PathBuf>,
         config: Configuration,
         human: bool,
+        strip_comments: bool,
     },
 }
 fn invalid() -> CheckResult {
@@ -29,6 +30,7 @@ pub(crate) fn parse(args: Vec<OsString>) -> Result<Action, CheckResult> {
     const FLAG_DEFAULTS: u8 = 1 << 2;
     const FLAG_STDIN: u8 = 1 << 3;
     const FLAG_HUMAN: u8 = 1 << 4;
+    const FLAG_STRIP_COMMENTS: u8 = 1 << 5;
 
     if args.len() == 1 && args[0] == "--help" {
         return Ok(Action::Help);
@@ -48,6 +50,7 @@ pub(crate) fn parse(args: Vec<OsString>) -> Result<Action, CheckResult> {
     let mut defaults = false;
     let mut stdin = false;
     let mut human = false;
+    let mut strip_comments = false;
     while let Some(arg) = parser.next().map_err(|_| invalid())? {
         let Arg::Long(name) = arg else {
             return Err(invalid());
@@ -58,6 +61,7 @@ pub(crate) fn parse(args: Vec<OsString>) -> Result<Action, CheckResult> {
             "defaults" => (FLAG_DEFAULTS, false),
             "stdin" => (FLAG_STDIN, false),
             "human" => (FLAG_HUMAN, false),
+            "strip-comments" => (FLAG_STRIP_COMMENTS, false),
             _ => return Err(invalid()),
         };
         if seen & flag != 0 {
@@ -84,12 +88,11 @@ pub(crate) fn parse(args: Vec<OsString>) -> Result<Action, CheckResult> {
             if parser.optional_value().is_some() {
                 return Err(invalid());
             }
-            if flag == FLAG_STDIN {
-                stdin = true;
-            } else if flag == FLAG_HUMAN {
-                human = true;
-            } else {
-                defaults = true;
+            match flag {
+                FLAG_STDIN => stdin = true,
+                FLAG_HUMAN => human = true,
+                FLAG_STRIP_COMMENTS => strip_comments = true,
+                _ => defaults = true,
             }
         }
     }
@@ -129,6 +132,7 @@ pub(crate) fn parse(args: Vec<OsString>) -> Result<Action, CheckResult> {
         file,
         config,
         human,
+        strip_comments,
     })
 }
 

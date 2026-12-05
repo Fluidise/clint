@@ -19,6 +19,7 @@ pub fn prepare_policy(input: Option<&str>) -> Result<Policy, CheckResult> {
         max_title_length: None,
         ignore_merges: true,
         ignore_reverts: true,
+        strip_comments: false,
         levels: [Level::Error; TUNABLE_CODES.len()],
         summary: ConfigurationSummary {
             source: if input.is_some() { "file" } else { "defaults" },
@@ -187,12 +188,12 @@ pub fn prepare_policy(input: Option<&str>) -> Result<Policy, CheckResult> {
                     ds.push(bad());
                 }
             }
-            "ignore-merges" | "ignore-reverts" => {
+            "ignore-merges" | "ignore-reverts" | "strip-comments" => {
                 if let Some(b) = v.as_bool() {
-                    if name == "ignore-merges" {
-                        p.ignore_merges = b;
-                    } else {
-                        p.ignore_reverts = b;
+                    match name {
+                        "ignore-merges" => p.ignore_merges = b,
+                        "ignore-reverts" => p.ignore_reverts = b,
+                        _ => p.strip_comments = b,
                     }
                 } else {
                     ds.push(bad());
