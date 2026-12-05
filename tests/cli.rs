@@ -1148,7 +1148,11 @@ fn install_hooks_script_works_in_linked_git_worktree() {
         .env("GIT_CONFIG_VALUE_0", &shared_hooks)
         .output()
         .unwrap();
-    assert!(install_ext.status.success(), "{install_ext:?}");
+    assert_eq!(install_ext.status.code(), Some(1), "{install_ext:?}");
+    assert!(
+        String::from_utf8_lossy(&install_ext.stderr).contains("core.hooksPath"),
+        "{install_ext:?}"
+    );
     assert_eq!(fs::read_to_string(&shared_hook).unwrap(), sentinel);
     assert!(hook.is_file());
 }

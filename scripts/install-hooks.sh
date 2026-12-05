@@ -4,6 +4,11 @@ set -euo pipefail
 # install-hooks.sh - Installs local Git hooks dogfooding fluidise-clint
 
 git rev-parse --show-toplevel >/dev/null
+CUSTOM_HOOKS_PATH="$(git config --get core.hooksPath || true)"
+if [ -n "$CUSTOM_HOOKS_PATH" ]; then
+    echo "Error: core.hooksPath is set ($CUSTOM_HOOKS_PATH); refusing to install into ignored default hooks directory or overwrite custom hooks." >&2
+    exit 1
+fi
 COMMON_DIR="$(git rev-parse --git-common-dir)"
 HOOKS_DIR="$COMMON_DIR/hooks"
 
