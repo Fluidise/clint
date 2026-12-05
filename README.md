@@ -151,7 +151,7 @@ Automated callers must inspect process exit codes and decode the JSON payload:
 
 | Exit Code | Status | Meaning |
 | :---: | :--- | :--- |
-| `0` | `valid` / `ignored` | The commit message is valid according to conventional rules (possibly with `warning` diagnostics), or matches an ignored pattern (e.g. merge, revert, or temporary when disabled). |
+| `0` | `valid` / `ignored` | The commit message is valid according to conventional rules (possibly with `warning` diagnostics), or matches an ignored pattern (e.g. merge, revert, configured prefix, or temporary when disabled). |
 | `1` | `invalid` | The commit message violates formatting, type, scope, or length rules with at least one `error` diagnostic. |
 | `2` | `error` | Operational failure: invalid arguments, file read failure, configuration parse error, or exceeded size limits. |
 
@@ -173,7 +173,7 @@ JSON output adheres to `schema_version: 2`:
 }
 ```
 
-When a message is ignored, a `"reason"` field is included (e.g. `"merge.git"`, `"revert.git"`, or `"temporary"`).
+When a message is ignored, a `"reason"` field is included (e.g. `"merge.git"`, `"merge.github"`, `"revert.git"`, `"prefix"`, or `"temporary"`).
 
 Each diagnostic entry contains:
 - `code`: Stable string identifier (e.g., `commit.header.invalid`, `commit.title.too_long`, `commit.temporary.not_allowed`).
@@ -268,6 +268,7 @@ allowed-scopes = ["cli", "engine", "parser"]
 max-title-length = 72
 ignore-merges = true
 ignore-reverts = true
+ignore-prefixes = ["Bump ", "Release "]
 strip-comments = false
 
 [commit.severity]
@@ -281,6 +282,7 @@ strip-comments = false
 - `max-title-length` *(positive integer, optional)*: Maximum allowed title line length, counted in Unicode code points.
 - `ignore-merges` *(boolean, optional, default: `true`)*: Ignores exact standard Git merge commit messages.
 - `ignore-reverts` *(boolean, optional, default: `true`)*: Ignores exact standard Git revert commit messages.
+- `ignore-prefixes` *(array of strings, optional)*: Exact, case-sensitive literal title prefixes to ignore (`status: "ignored"`, `"reason": "prefix"`, exit `0`). Non-empty array of at most 64 unique, non-empty strings up to 128 bytes each, with no control characters (including `\n` and `\r`). Exemptions are evaluated after optional `strip-comments` in the order: `ignore-merges` / `ignore-reverts` → `ignore-prefixes` → temporary commits (`fixup!`, `squash!`, `amend!`).
 - `strip-comments` *(boolean, optional, default: `false`)*: Ignores `#` lines at column 0, drops leading blank lines before the first kept line (matching `git stripspace --strip-comments`), and truncates from Git's exact scissors line (`# ------------------------ >8 ------------------------`) onward. Diagnostic spans remain byte offsets in the original raw input. Raw input limits, UTF-8, and NUL/bare-CR checks still run before stripping.
 - `[commit.severity]` *(table, optional)*: Maps policy rule codes (`commit.type.not_allowed`, `commit.scope.not_allowed`, `commit.title.too_long`, `commit.temporary.not_allowed`) to `"error"` (default), `"warning"`, or `"off"`. Specification rules cannot be relaxed.
 
@@ -302,6 +304,7 @@ To ensure safe execution within autonomous agent runtimes, resource boundaries a
 - **Output Cap**: Maximum `262,144` bytes (256 KiB) for generated JSON output. If exceeded, the payload is replaced with an operational error (`tool.output.limit_exceeded`).
 - **Diagnostic Cap**: At most 20 diagnostics are collected. If additional violations exist, collection halts and `diagnostics_complete` is set to `false`; errors displace warnings at the cap so warnings never mask an error.
 - **Diagnostic Message Length**: Capped at 512 Unicode code points.
+- **Pattern List Cap**: Pattern-list configuration fields (such as `ignore-prefixes`) accept at most 64 unique, non-empty strings of up to 128 bytes each, with no control characters.
 
 ### Non-Mutation Invariant
 

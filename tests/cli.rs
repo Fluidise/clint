@@ -1013,3 +1013,63 @@ fn install_hooks_script_handles_verbose_git_commit_messages() {
             .starts_with(b"error commit.header.invalid [19..35): ")
     );
 }
+
+#[test]
+fn ignore_prefixes_cli_json_human_and_config_errors() {
+    let t = Temp::new();
+    fs::write(
+        t.0.join("prefixes.toml"),
+        "[commit]\nversion=1\nignore-prefixes=['Bump ', 'Release ']\n",
+    )
+    .unwrap();
+
+    // JSON mode: ignored with reason "prefix" and exit 0.
+    let v = json(
+        &invoke(
+            &t.0,
+            &["--stdin", "--config", "prefixes.toml"],
+            Some(b"Bump serde from 1.0 to 1.1\n"),
+        ),
+        0,
+    );
+    assert_eq!(v["status"], "ignored");
+    assert_eq!(v["reason"], "prefix");
+    assert_eq!(v["diagnostics"], serde_json::json!([]));
+    assert_eq!(v["diagnostics_complete"], true);
+    assert_eq!(v["schema_version"], 2);
+
+    // Human mode: "ignored\n" on stdout, empty stderr, exit 0.
+    let human = invoke(
+        &t.0,
+        &["--stdin", "--config", "prefixes.toml", "--human"],
+        Some(b"Release v2.0.0\n"),
+    );
+    assert_eq!(human.status.code(), Some(0));
+    assert_eq!(human.stdout, b"ignored\n");
+    assert_eq!(human.stderr, b"");
+
+    // Config limit/validation failure exits 2 with config.value.invalid.
+    let over_limit = format!(
+        "[commit]\nversion=1\nignore-prefixes=[{}]\n",
+        (0..65)
+            .map(|i| format!("'p{i}'"))
+            .collect::<Vec<_>>()
+            .join(",")
+    );
+    fs::write(t.0.join("too-many.toml"), over_limit).unwrap();
+    let err = json(
+        &invoke(
+            &t.0,
+            &["--stdin", "--config", "too-many.toml"],
+            Some(b"p0: test\n"),
+        ),
+        2,
+    );
+    assert_eq!(err["status"], "error");
+    assert_eq!(err["diagnostics"][0]["code"], "config.value.invalid");
+    assert_eq!(err["diagnostics"][0]["source"], "configuration");
+    assert_eq!(
+        err["diagnostics"][0]["field"],
+        serde_json::json!(["commit", "ignore-prefixes"])
+    );
+}

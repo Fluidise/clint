@@ -195,6 +195,7 @@ pub struct Policy {
     max_title_length: Option<u64>,
     ignore_merges: bool,
     ignore_reverts: bool,
+    ignore_prefixes: Vec<String>,
     strip_comments: bool,
     levels: [Level; TUNABLE_CODES.len()],
     summary: ConfigurationSummary,

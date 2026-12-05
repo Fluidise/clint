@@ -349,7 +349,7 @@ fn footer(line: &str) -> Option<&str> {
 }
 fn ignored<'a>(
     title: &str,
-    mut lines: impl Iterator<Item = &'a str>,
+    lines: impl Iterator<Item = &'a str>,
     p: &Policy,
 ) -> Option<&'static str> {
     let word = |s: &str| !s.is_empty() && !s.chars().any(|c| c.is_whitespace() || c.is_control());
@@ -371,32 +371,49 @@ fn ignored<'a>(
             return Some("merge.git");
         }
     }
-    if p.ignore_reverts {
-        let subject = title
-            .strip_prefix("Revert \"")
-            .or_else(|| title.strip_prefix("Reapply \""));
-        if subject.is_none_or(|s| s.strip_suffix('"').is_none_or(str::is_empty)) {
-            return None;
-        }
-        if !lines.next()?.is_empty() {
-            return None;
-        }
-        let hash =
-            |s: &str| (s.len() == 40 || s.len() == 64) && s.bytes().all(|c| c.is_ascii_hexdigit());
-        let reference = lines.next()?.strip_prefix("This reverts commit ")?;
-        if !reference.strip_suffix('.').is_some_and(hash) {
-            let first = reference.strip_suffix(", reversing")?;
-            let second = lines
-                .next()?
-                .strip_prefix("changes made to ")?
-                .strip_suffix('.')?;
-            if !hash(first) || !hash(second) || first.len() != second.len() {
-                return None;
-            }
-        }
-        if lines.next().is_none_or(str::is_empty) {
-            return Some("revert.git");
-        }
+    if p.ignore_reverts && is_git_revert(title, lines) {
+        return Some("revert.git");
+    }
+    if p.ignore_prefixes
+        .iter()
+        .any(|prefix| title.starts_with(prefix))
+    {
+        return Some("prefix");
     }
     None
+}
+fn is_git_revert<'a>(title: &str, mut lines: impl Iterator<Item = &'a str>) -> bool {
+    let subject = title
+        .strip_prefix("Revert \"")
+        .or_else(|| title.strip_prefix("Reapply \""));
+    if subject.is_none_or(|s| s.strip_suffix('"').is_none_or(str::is_empty)) {
+        return false;
+    }
+    if !lines.next().is_some_and(str::is_empty) {
+        return false;
+    }
+    let hash =
+        |s: &str| (s.len() == 40 || s.len() == 64) && s.bytes().all(|c| c.is_ascii_hexdigit());
+    let Some(reference) = lines
+        .next()
+        .and_then(|l| l.strip_prefix("This reverts commit "))
+    else {
+        return false;
+    };
+    if !reference.strip_suffix('.').is_some_and(hash) {
+        let Some(first) = reference.strip_suffix(", reversing") else {
+            return false;
+        };
+        let Some(second) = lines
+            .next()
+            .and_then(|l| l.strip_prefix("changes made to "))
+            .and_then(|l| l.strip_suffix('.'))
+        else {
+            return false;
+        };
+        if !hash(first) || !hash(second) || first.len() != second.len() {
+            return false;
+        }
+    }
+    lines.next().is_none_or(str::is_empty)
 }
