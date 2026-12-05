@@ -1015,6 +1015,117 @@ fn install_hooks_script_handles_verbose_git_commit_messages() {
 }
 
 #[test]
+fn install_hooks_script_works_in_linked_git_worktree() {
+    let t = Temp::new();
+    let main_repo = t.0.join("main");
+    let linked_wt = t.0.join("linked-wt");
+    fs::create_dir(&main_repo).unwrap();
+
+    let git_cmd = |cwd: &Path| {
+        let mut cmd = Command::new("git");
+        cmd.current_dir(cwd);
+        for (key, _) in std::env::vars_os() {
+            if key.as_encoded_bytes().starts_with(b"GIT_") {
+                cmd.env_remove(key);
+            }
+        }
+        cmd.env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_COUNT", "0");
+        cmd
+    };
+
+    let init = git_cmd(&main_repo)
+        .args([
+            "-c",
+            "init.defaultBranch=main",
+            "init",
+            "--quiet",
+            "--template=",
+        ])
+        .output()
+        .unwrap();
+    assert!(init.status.success(), "{init:?}");
+    fs::create_dir(main_repo.join(".git/hooks")).unwrap();
+
+    let init_commit = git_cmd(&main_repo)
+        .args([
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "commit",
+            "--allow-empty",
+            "-m",
+            "chore: initial commit",
+        ])
+        .output()
+        .unwrap();
+    assert!(init_commit.status.success(), "{init_commit:?}");
+
+    let wt_add = git_cmd(&main_repo)
+        .args(["worktree", "add", "--quiet", "-b", "wt"])
+        .arg(&linked_wt)
+        .output()
+        .unwrap();
+    assert!(wt_add.status.success(), "{wt_add:?}");
+    assert!(linked_wt.join(".git").is_file());
+
+    hook_linter(&linked_wt, "release");
+    let installer = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/install-hooks.sh");
+    let mut install_cmd = Command::new("bash");
+    install_cmd.arg(&installer).current_dir(&linked_wt);
+    for (key, _) in std::env::vars_os() {
+        if key.as_encoded_bytes().starts_with(b"GIT_") {
+            install_cmd.env_remove(key);
+        }
+    }
+    let install = install_cmd
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_COUNT", "0")
+        .output()
+        .unwrap();
+    assert!(install.status.success(), "{install:?}");
+
+    let hook = main_repo.join(".git/hooks/commit-msg");
+    assert!(hook.is_file());
+
+    let valid_commit = git_cmd(&linked_wt)
+        .args([
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "commit",
+            "--allow-empty",
+            "-m",
+            "feat(hooks): verify worktree commit-msg hook",
+        ])
+        .output()
+        .unwrap();
+    assert!(valid_commit.status.success(), "{valid_commit:?}");
+
+    let invalid_commit = git_cmd(&linked_wt)
+        .args([
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "commit",
+            "--allow-empty",
+            "-m",
+            "not conventional",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(invalid_commit.status.code(), Some(1), "{invalid_commit:?}");
+    assert!(
+        String::from_utf8_lossy(&invalid_commit.stderr).contains("error commit.header.invalid")
+    );
+}
+
+#[test]
 fn ignore_prefixes_cli_json_human_and_config_errors() {
     let t = Temp::new();
     fs::write(

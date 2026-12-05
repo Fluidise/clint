@@ -3,11 +3,10 @@ set -euo pipefail
 
 # install-hooks.sh - Installs local Git hooks dogfooding fluidise-clint
 
-REPO_ROOT="$(git rev-parse --show-toplevel)"
-HOOKS_DIR="$REPO_ROOT/.git/hooks"
+HOOKS_DIR="$(git rev-parse --git-path hooks)"
 
 if [ ! -d "$HOOKS_DIR" ]; then
-    echo "Error: .git/hooks directory not found at $HOOKS_DIR" >&2
+    echo "Error: Git hooks directory not found at $HOOKS_DIR" >&2
     exit 1
 fi
 
