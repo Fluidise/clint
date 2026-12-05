@@ -1,4 +1,4 @@
-argcomplete==3.7.2
+argcomplete==3.8.0
 charset-normalizer==3.5.3
 colorama==0.4.6
 commitizen==4.19.3
