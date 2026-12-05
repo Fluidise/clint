@@ -62,6 +62,11 @@ jobs:
       - name: Audit advisories, licenses, bans, and sources
         run: cargo deny --locked check
 
+      - name: Verify crates.io package contents and dry-run publish
+        run: |
+          cargo package --locked --list
+          cargo publish --dry-run --locked
+
       - name: Lint shell scripts
         run: shellcheck scripts/*.sh
 
@@ -95,6 +100,12 @@ jobs:
 
       - name: Run doctests
         run: cargo test --locked --doc
+
+      - name: Test packaging invariants
+        if: runner.os != 'Windows'
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: python3 -m unittest discover -s tests -p 'test_distribution.py' -v
 
       - name: Test benchmark admission and oracle protocol
         if: runner.os != 'Windows'

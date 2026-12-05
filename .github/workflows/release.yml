@@ -3,11 +3,11 @@ name: Release
 on:
   push:
     tags:
-      - 'v*'
+      - 'v*.*.*'
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Git tag to release (e.g. v0.1.0)'
+        description: 'Git tag to release (e.g. v0.2.0)'
         required: true
         type: string
 
@@ -25,6 +25,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       tag: ${{ steps.source.outputs.tag }}
+      version: ${{ steps.source.outputs.version }}
       sha: ${{ steps.source.outputs.sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -46,10 +47,11 @@ jobs:
               raise SystemExit("Expected a stable vMAJOR.MINOR.PATCH tag")
           sha = subprocess.check_output(["git", "rev-parse", "--verify", f"refs/tags/{tag}^{{commit}}"], text=True).strip()
           manifest = subprocess.check_output(["git", "show", f"{sha}:Cargo.toml"], text=True)
-          if tag != "v" + tomllib.loads(manifest)["package"]["version"]:
+          version = tomllib.loads(manifest)["package"]["version"]
+          if tag != "v" + version:
               raise SystemExit("Tag and Cargo package version differ")
           with open(os.environ["GITHUB_OUTPUT"], "a") as output:
-              output.write(f"tag={tag}\nsha={sha}\n")
+              output.write(f"tag={tag}\nversion={version}\nsha={sha}\n")
           PYTHON
 
   candidate:
@@ -127,6 +129,8 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
       - name: Checkout repository with full history
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -150,13 +154,21 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Disclose the approved unsigned release policy
+        env:
+          TAG: ${{ needs.source.outputs.tag }}
         run: |
-          cat >> RELEASE_NOTES.md <<'EOF'
+          cat >> RELEASE_NOTES.md <<EOF
 
-          ## Publisher signing policy for 0.1.0
+          ## Publisher signing policy for ${TAG}
 
-          These binaries have no publisher signature and are not Apple-notarized.
-          SHA256SUMS verifies integrity relative to a trusted checksum, not publisher identity.
+          These binaries have no OS publisher signature and are not Apple-notarized.
+          Release archives and \`SHA256SUMS\` are attested with GitHub Artifact Attestations (SLSA Build Provenance) and can be verified with:
+
+          \`\`\`sh
+          gh attestation verify <archive> --repo Fluidise/clint
+          \`\`\`
+
+          \`SHA256SUMS\` verifies integrity relative to a trusted checksum.
           No instructions to bypass operating-system security checks are provided.
           EOF
 
@@ -180,6 +192,14 @@ jobs:
           echo "Consolidated checksums:"
           cat SHA256SUMS
 
+      - name: Attest build provenance for release archives and checksums
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            release-assets/*.tar.gz
+            release-assets/*.zip
+            release-assets/SHA256SUMS
+
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -189,3 +209,122 @@ jobs:
             --verify-tag \
             --title "fluidise-clint $TAG" \
             --notes-file RELEASE_NOTES.md
+
+      - name: Upload consolidated checksums for downstream channels
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: clint-release-checksums
+          path: release-assets/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 1
+
+  publish-crates-io:
+    name: Publish crate to crates.io
+    needs: [source, publish]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout immutable release source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          ref: ${{ needs.source.outputs.sha }}
+
+      - name: Install declared Rust toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+
+      - name: Authenticate with crates.io via OIDC
+        id: crates-auth
+        uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+
+      - name: Publish crate to crates.io
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.crates-auth.outputs.token }}
+        run: cargo publish --locked
+
+  publish-homebrew-pr:
+    name: Open Homebrew tap update PR
+    needs: [source, publish]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - name: Require HOMEBREW_TAP_TOKEN
+        env:
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: |
+          if [ -z "$HOMEBREW_TAP_TOKEN" ]; then
+            echo "::error::HOMEBREW_TAP_TOKEN secret is required to open the Homebrew tap update PR."
+            exit 1
+          fi
+
+      - name: Checkout immutable release source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          ref: ${{ needs.source.outputs.sha }}
+          path: clint
+
+      - name: Set up packaging Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: '3.15'
+
+      - name: Download release SHA256SUMS
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: clint-release-checksums
+          path: release-checksums
+
+      - name: Checkout Fluidise/homebrew-tap
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: Fluidise/homebrew-tap
+          token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          path: homebrew-tap
+          persist-credentials: true
+
+      - name: Render updated Homebrew formula
+        env:
+          VERSION: ${{ needs.source.outputs.version }}
+        run: |
+          python clint/scripts/distribution.py homebrew-formula \
+            --version "$VERSION" \
+            --checksums release-checksums/SHA256SUMS \
+            --output homebrew-tap/Formula/fluidise-clint.rb
+
+      - name: Push branch and open or update PR on Fluidise/homebrew-tap
+        working-directory: homebrew-tap
+        env:
+          GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          TAG: ${{ needs.source.outputs.tag }}
+          VERSION: ${{ needs.source.outputs.version }}
+        run: |
+          BRANCH="bump-fluidise-clint-${TAG}"
+          if git diff --quiet Formula/fluidise-clint.rb; then
+            echo "Formula/fluidise-clint.rb is already up to date for ${TAG}."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B "$BRANCH"
+          git add Formula/fluidise-clint.rb
+          git commit -m "chore(homebrew): update fluidise-clint to ${TAG}"
+          git push --force-with-lease origin "HEAD:${BRANCH}"
+          existing_pr="$(gh pr list --repo Fluidise/homebrew-tap --head "$BRANCH" --state open --json number --jq '.[0].number // empty')"
+          if [ -z "$existing_pr" ]; then
+            gh pr create \
+              --repo Fluidise/homebrew-tap \
+              --head "$BRANCH" \
+              --base main \
+              --title "chore(homebrew): update fluidise-clint to ${TAG}" \
+              --body "Automated Homebrew formula update for \`fluidise-clint\` ${TAG} from GitHub Releases (https://github.com/Fluidise/clint/releases/tag/${TAG})."
+          else
+            echo "Updated existing Homebrew tap PR #${existing_pr}."
+          fi
