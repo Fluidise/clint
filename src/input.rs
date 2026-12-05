@@ -6,7 +6,7 @@ use std::{fs::OpenOptions, io::Read, path::Path};
 fn error(code: &'static str, source: Source, message: &str) -> CheckResult {
     CheckResult::error(Diagnostic::new(code, message, source))
 }
-pub fn bounded(reader: impl Read, config: bool) -> Result<Vec<u8>, CheckResult> {
+pub(crate) fn bounded(reader: impl Read, config: bool) -> Result<Vec<u8>, CheckResult> {
     bounded_with_capacity(reader, config, 512)
 }
 fn bounded_with_capacity(
@@ -34,7 +34,7 @@ fn bounded_with_capacity(
     }
     Ok(bytes)
 }
-pub fn file(path: &Path, config: bool) -> Result<Vec<u8>, CheckResult> {
+pub(crate) fn file(path: &Path, config: bool) -> Result<Vec<u8>, CheckResult> {
     let (code, source) = if config {
         ("config.read_failed", Source::Configuration)
     } else {
@@ -46,7 +46,7 @@ pub fn file(path: &Path, config: bool) -> Result<Vec<u8>, CheckResult> {
     // Native flags prevent a raced replacement with a FIFO from blocking open.
     // Darwin sys/fcntl.h; Linux asm-generic/fcntl.h (x86_64/aarch64).
     #[cfg(target_os = "macos")]
-    options.custom_flags(0x00000004);
+    options.custom_flags(0x0000_0004);
     #[cfg(target_os = "linux")]
     options.custom_flags(0o4000);
     let file = options.open(path).map_err(|_| fail())?;
@@ -54,10 +54,12 @@ pub fn file(path: &Path, config: bool) -> Result<Vec<u8>, CheckResult> {
     if !meta.is_file() {
         return Err(fail());
     }
-    let capacity = ((meta.len().saturating_add(1)) as usize).min(INPUT_LIMIT + 1);
+    let capacity = usize::try_from(meta.len().saturating_add(1))
+        .unwrap_or(INPUT_LIMIT + 1)
+        .min(INPUT_LIMIT + 1);
     bounded_with_capacity(file, config, capacity)
 }
-pub fn utf8(bytes: Vec<u8>, config: bool) -> Result<String, CheckResult> {
+pub(crate) fn utf8(bytes: Vec<u8>, config: bool) -> Result<String, CheckResult> {
     String::from_utf8(bytes).map_err(|_| {
         if config {
             error(
@@ -74,7 +76,7 @@ pub fn utf8(bytes: Vec<u8>, config: bool) -> Result<String, CheckResult> {
         }
     })
 }
-pub fn configuration(path: &Path) -> Result<String, CheckResult> {
+pub(crate) fn configuration(path: &Path) -> Result<String, CheckResult> {
     file(path, true).and_then(|bytes| utf8(bytes, true))
 }
 

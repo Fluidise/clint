@@ -74,7 +74,7 @@ fn invoke(cwd: &Path, args: &[&str], input: Option<&[u8]>) -> Output {
     }
 }
 fn json(out: &Output, code: i32) -> Value {
-    assert_eq!(out.status.code(), Some(code), "{:?}", out);
+    assert_eq!(out.status.code(), Some(code), "{out:?}");
     assert!(out.stderr.is_empty(), "{:?}", out.stderr);
     assert!(out.stdout.ends_with(b"\n"));
     serde_json::from_slice(&out.stdout).unwrap()
@@ -162,7 +162,7 @@ fn help_version_and_human_mode() {
     for flag in ["--help", "--version"] {
         let out = invoke(&t.0, &[flag], None);
         assert!(out.status.success());
-        assert!(out.stderr.is_empty());
+        assert_eq!(out.stderr, b"");
         assert!(out.stdout.starts_with(b"fluidise-clint"));
     }
     let out = invoke(&t.0, &["--stdin", "--defaults", "--human"], Some(b"bad"));
@@ -417,7 +417,7 @@ fn input_and_config_read_caps() {
 #[test]
 fn metadata_expansion_uses_small_json_fallback() {
     let t = Temp::new();
-    let key = "x".repeat(300000);
+    let key = "x".repeat(300_000);
     fs::write(t.0.join("large.toml"), format!("['{key}']\nx=1")).unwrap();
     let v = json(
         &invoke(
@@ -446,13 +446,13 @@ fn broken_stdout_is_failure_without_fallback_rewrite() {
             .output()
             .unwrap();
         assert!(!out.status.success());
-        assert!(out.stderr.is_empty());
+        assert_eq!(out.stderr, b"");
     } else {
         let mut child = command(&t.0).arg("--version").spawn().unwrap();
         drop(child.stdout.take());
         let out = child.wait_with_output().unwrap();
         assert!(!out.status.success());
-        assert!(out.stderr.is_empty());
+        assert_eq!(out.stderr, b"");
     }
 }
 #[test]
@@ -498,7 +498,7 @@ fn native_termination_does_not_claim_a_final_json() {
     );
     let output = child.wait_with_output().unwrap();
     assert_eq!(output.status.signal(), Some(15));
-    assert!(output.stdout.is_empty());
+    assert_eq!(output.stdout, b"");
 }
 
 #[test]
@@ -613,10 +613,7 @@ fn generated_hook_preserves_defaults_and_ignores_root_configuration() {
                 .output()
                 .unwrap();
             let out = generated_hook(&t.0, message).output().unwrap();
-            assert_eq!(
-                out.status.code(),
-                Some(if direct.status.success() { 0 } else { 1 })
-            );
+            assert_eq!(out.status.code(), Some(i32::from(!direct.status.success())));
             assert_eq!(out.stdout, direct.stdout);
             let mut stderr = direct.stderr;
             if !direct.status.success() {
@@ -659,7 +656,7 @@ fn generated_hook_preserves_trailing_newline_root() {
         .unwrap();
     assert_eq!(out.status.code(), Some(0), "{out:?}");
     assert_eq!(out.stdout, b"valid\n");
-    assert!(out.stderr.is_empty());
+    assert_eq!(out.stderr, b"");
     assert!(!root.0.join(".git/hooks/commit-msg").exists());
 }
 
@@ -708,14 +705,14 @@ fn generated_hook_selects_binary_without_git_and_preserves_build_fallback() {
         let out = invoke();
         assert_eq!(out.status.code(), Some(0), "{out:?}");
         assert_eq!(out.stdout, expected.as_bytes());
-        assert!(out.stderr.is_empty());
+        assert_eq!(out.stderr, b"");
         assert!(!log.exists());
         fs::remove_file(remove.join("fluidise-clint")).unwrap();
     }
     let out = invoke();
     assert_eq!(out.status.code(), Some(0), "{out:?}");
     assert_eq!(out.stdout, b"built\n");
-    assert!(out.stderr.is_empty());
+    assert_eq!(out.stderr, b"");
     assert_eq!(
         fs::read_to_string(&log).unwrap(),
         format!(
@@ -727,7 +724,7 @@ fn generated_hook_selects_binary_without_git_and_preserves_build_fallback() {
     hook_script(&t.0.join("bin/cargo"), "#!/bin/sh\nexit 91\n");
     let out = invoke();
     assert_eq!(out.status.code(), Some(91));
-    assert!(out.stdout.is_empty());
-    assert!(out.stderr.is_empty());
+    assert_eq!(out.stdout, b"");
+    assert_eq!(out.stderr, b"");
     assert!(!t.0.join(".git/hooks/commit-msg").exists());
 }
