@@ -3,7 +3,9 @@ set -euo pipefail
 
 # install-hooks.sh - Installs local Git hooks dogfooding fluidise-clint
 
-HOOKS_DIR="$(git rev-parse --git-path hooks)"
+git rev-parse --show-toplevel >/dev/null
+COMMON_DIR="$(git rev-parse --git-common-dir)"
+HOOKS_DIR="$COMMON_DIR/hooks"
 
 if [ ! -d "$HOOKS_DIR" ]; then
     echo "Error: Git hooks directory not found at $HOOKS_DIR" >&2
@@ -58,5 +60,5 @@ if [ "$rc" -ne 0 ]; then
 fi
 EOF
 
-chmod +x "$COMMIT_MSG_HOOK"
+chmod -- +x "$COMMIT_MSG_HOOK"
 echo "✅ Git commit-msg hook installed successfully at $COMMIT_MSG_HOOK"

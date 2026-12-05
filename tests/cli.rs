@@ -1123,6 +1123,34 @@ fn install_hooks_script_works_in_linked_git_worktree() {
     assert!(
         String::from_utf8_lossy(&invalid_commit.stderr).contains("error commit.header.invalid")
     );
+
+    // An external core.hooksPath must never be overwritten by the local installer.
+    let shared_hooks = t.0.join("shared-hooks");
+    fs::create_dir(&shared_hooks).unwrap();
+    let shared_hook = shared_hooks.join("commit-msg");
+    let sentinel = "#!/usr/bin/env bash\n# external shared hook\n";
+    fs::write(&shared_hook, sentinel).unwrap();
+
+    let mut install_with_hooks_path = Command::new("bash");
+    install_with_hooks_path
+        .arg(&installer)
+        .current_dir(&linked_wt);
+    for (key, _) in std::env::vars_os() {
+        if key.as_encoded_bytes().starts_with(b"GIT_") {
+            install_with_hooks_path.env_remove(key);
+        }
+    }
+    let install_ext = install_with_hooks_path
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_COUNT", "1")
+        .env("GIT_CONFIG_KEY_0", "core.hooksPath")
+        .env("GIT_CONFIG_VALUE_0", &shared_hooks)
+        .output()
+        .unwrap();
+    assert!(install_ext.status.success(), "{install_ext:?}");
+    assert_eq!(fs::read_to_string(&shared_hook).unwrap(), sentinel);
+    assert!(hook.is_file());
 }
 
 #[test]
