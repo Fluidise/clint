@@ -1,20 +1,25 @@
-# Candidate binary distribution
+# Binary distribution
 
-This repository prepares **test artifacts**, not a public installation channel.
-The approved scope is recorded in [the task contract](distribution-contract.md).
-GitHub Releases is the intended place to consider for future standalone downloads;
-GitHub Packages does not provide a Cargo or generic binary registry. Neither is
-published to by this implementation. Existing R2 assets and the Homebrew tap are
-not changed or advertised as new candidate releases.
+This document describes candidate archive preparation, local rehearsal, and the
+official release pipeline for `fluidise-clint`. The initial task contract is
+recorded in [the task contract](distribution-contract.md), and the post-`0.1.0`
+distribution and attestation decisions are recorded in
+[ADR 0005](adr/0005-distribution-channels-and-release-attestations.md).
+GitHub Releases (`Fluidise/clint`) is the single binary origin for standalone
+downloads and downstream channels (Homebrew, `crates.io`, and planned npm /
+GitHub Action channels). GitHub Packages is not used, and legacy
+`packages.acrazie.dev` URLs are replaced by GitHub Releases from `v0.2.0`.
 
 ## Ownership
 
-Clint owns its candidate builds, archive format, provenance and tests. The existing
-Homebrew recipe remains the reference; no second editable formula is kept here.
-The test workflow reads `Fluidise/homebrew-tap` at
-`a59bbe0129e05f8e211647427fb19fbe5357c322`. Its recipe is a publication copy of
-the maintainer's existing distribution recipe. A future recipe change requires
-reviewing that ownership and updating the pinned reference explicitly.
+Clint owns its candidate builds, archive format, provenance, attestations, and
+tests. The Homebrew formula lives in `Fluidise/homebrew-tap`
+(`Formula/fluidise-clint.rb`). The candidate rehearsal workflow
+(`.github/workflows/distribution.yml`) reads `Fluidise/homebrew-tap` at a
+pinned commit and adapts it into a native-only local test fixture. Official
+releases (`v0.2.0` and later) generate the updated formula deterministically
+via `scripts/distribution.py homebrew-formula` and open an update PR against
+`Fluidise/homebrew-tap` using `HOMEBREW_TAP_TOKEN`.
 
 No source build, APT/APK packaging, Homebrew Linux support or Windows ARM64 support
 is added as a consumer installation channel.
@@ -46,7 +51,7 @@ plan, runtime provisioning, and the complete matrix still require an approved
 remote run. Labels identify test environments, not minimum supported OS versions.
 
 The workflow uses the repository's pinned Rust toolchain, its target standard
-library, `rust-docs` for license inventories, Python 3.12's standard library, and
+library, `rust-docs` for license inventories, Python 3.15's standard library, and
 native platform build tools. Linux installs `musl-tools`; macOS uses the runner's
 Homebrew. Those are build/test requirements, not requirements of the CLI consumer.
 
@@ -105,10 +110,13 @@ Homebrew Ruby helper names.
 
 ## Archive contract
 
-Names include package version, target, and the first 12 digits of the source
-commit; local dirty builds additionally end in `-dirty`. The full source commit,
-dirty flag, compiler, Cargo version, Cargo.lock checksum, package inventory,
-binary checksum and actual test environment are in `PROVENANCE.json`.
+Clean builds use stable, version-only archive and top-level directory names:
+`fluidise-clint-<version>-<target>.{tar.gz,zip}`. Local dirty builds append the
+first 12 hex digits of `HEAD` and `-dirty`
+(`fluidise-clint-<version>-<target>-<sha12>-dirty.{tar.gz,zip}`). The full
+40-character `source_commit`, dirty flag, compiler, Cargo version, `Cargo.lock`
+checksum, package inventory, binary checksum, signing policy, and actual test
+environment are recorded in `PROVENANCE.json`.
 
 Dirty candidates are identifiable rehearsals, not reconstructible releases. Clean
 committed source is required before any future publication. Archive metadata is
@@ -129,9 +137,11 @@ and over 128 MiB of expanded contents. Extraction requires a new destination.
 These limits concern the archive rehearsal, not the CLI's input or memory limits.
 
 SHA-256 detects modification relative to a trusted expected checksum. A checksum
-served beside a compromised archive does not authenticate its publisher. No
-publisher signing, notarization, Gatekeeper bypass or automatic installer is
-included. Do not present unsigned test artifacts as production-ready downloads.
+served beside a compromised archive does not authenticate its publisher. No OS
+publisher signing, Apple notarization, Gatekeeper bypass, or automatic installer
+is included. Starting with `v0.2.0`, official GitHub Release archives and
+`SHA256SUMS` are accompanied by GitHub Artifact Attestations (SLSA Build
+Provenance), verifiable with `gh attestation verify <archive> --repo Fluidise/clint`.
 
 ## License and publication gates
 
@@ -140,32 +150,49 @@ package graph, plus installed Rust copyright inventories and license texts. This
 is a conservative superset, not proof of exact linkage or legal completeness.
 Missing expected license texts fail packaging.
 
-Every candidate archive generated from a dirty working tree or unreviewed release
-version explicitly records `public_distribution_ready: false` with its publication
-blockers. Version 0.1.0 builds from a clean source tree record
-`public_distribution_ready: true` with empty publication blockers once approved
-checks and licensing review pass. Before public distribution, review the actual
-linked musl/compiler runtimes, Apple SDK/runtime obligations or Windows
-MSVC/UCRT redistribution, as applicable. Resolve all required notices and terms
-against the exact candidate. Also decide publisher signing policy, test
-public download URLs/checksums and verify public Homebrew installation separately.
+Every candidate archive generated from a dirty working tree or unapproved
+version explicitly records `public_distribution_ready: false` with its
+publication blockers. Clean builds for approved versions (`0.1.0` with
+`unsigned`; `>= 0.2.0` with `unsigned-with-slsa-attestation`) record
+`public_distribution_ready: true` with empty publication blockers once the
+runtime notice inventories under `licenses/runtime/` match the exact Rust
+compiler revision.
 
 No public-release eligibility gate is bypassed by a successful test-artifact upload.
 
-### Release 0.1.0 preparation
+### Official release pipeline (`v0.2.0` and later)
 
-The approved publisher policy for version 0.1.0 is **unsigned**, with no publisher
-signature or Apple notarization. SHA-256 checksums are provided for integrity, not
-publisher authentication. No operating-system security bypass is supported. This
-decision does not approve the policy for later versions.
+The approved publisher policy for `0.2.0` and later is
+**`unsigned-with-slsa-attestation`**: no OS publisher signature or Apple
+notarization, paired with `SHA256SUMS` and GitHub Artifact Attestations (SLSA
+Build Provenance via OIDC). No operating-system security bypass is supported.
 
-The release workflow resolves an existing version-matched tag to a commit SHA and
-builds all five targets from that SHA. Before publication, `verify-release` checks
-archive inventories, source/version identity, a clean source tree, the complete
-target matrix, the approved signing policy and public-distribution eligibility.
-Existing releases are not overwritten. Current candidates remain ineligible until
-the runtime/SDK licensing review is completed; choosing unsigned binaries does not
-waive that review. Local packaging success is not proof of the remote matrix.
+`.github/workflows/release.yml` triggers only on SemVer tags (`v*.*.*`) or
+manual `workflow_dispatch`, so floating Action tags (such as `v0`) never trigger
+a release. The workflow resolves an existing version-matched tag to a commit SHA
+and builds all five targets from that SHA. Before publication, `verify-release`
+checks archive inventories, stable archive naming, source/version identity, a
+clean source tree, the complete 5-target matrix, the approved signing policy,
+and public-distribution eligibility. Existing releases are not overwritten.
+After `verify-release` and `SHA256SUMS` generation, `actions/attest-build-provenance`
+attests every `.tar.gz`, `.zip`, and `SHA256SUMS` before `gh release create`.
+Once the GitHub Release succeeds, downstream jobs publish `fluidise-clint` to
+`crates.io` via OIDC Trusted Publishing (`cargo publish --locked`, no long-lived
+`CARGO_REGISTRY_TOKEN` secret) and open an update PR on `Fluidise/homebrew-tap`
+(downloading `SHA256SUMS` from the published GitHub Release, verifying its SLSA
+attestation with `gh attestation verify`, preserving any existing commits on the
+bump branch without force-pushing, and failing closed if `HOMEBREW_TAP_TOKEN` is
+absent). Because `crates.io` requires a crate to already exist before Trusted
+Publishing can be bound, the very first publication of `fluidise-clint` must be
+bootstrapped once manually with a short-lived API token (either publishing
+`0.2.0` directly or bootstrapping `0.1.0`), followed by configuring Trusted
+Publishing for `Fluidise/clint` (`.github/workflows/release.yml`) and revoking
+the token; `publish-crates-io` checks `crates.io` first and skips idempotently
+if that exact release version is already published (HTTP 200). Manual
+`workflow_dispatch` runs must target the release tag ref itself
+(`refs/tags/vX.Y.Z`) so SLSA attestations match the exact release commit.
+
+### Release 0.1.0 historical evidence
 
 Runtime notice materials are maintained under `licenses/runtime/`. Their
 `SOURCES.json` inventories record upstream URLs, exact source revisions, and

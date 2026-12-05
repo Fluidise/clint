@@ -1,7 +1,8 @@
 # Candidate distribution task contract
 
-Status: approved for local implementation on 2026-10-20. This is a task contract,
-not an ADR or authorization to publish.
+Status: approved for local implementation on 2026-10-20; extended for `v0.2.0`
+official releases and SLSA attestations by
+[ADR 0005](adr/0005-distribution-channels-and-release-attestations.md).
 
 ## Outcome and scope
 
@@ -43,10 +44,15 @@ installation tests; do not introduce a second maintained recipe or modify the ta
 
 ## Boundaries
 
-Artifacts have no publisher signature or notarization. SHA-256 checks integrity,
-not publisher authenticity. No Gatekeeper bypass or security-setting changes.
-Compatibility claims cover only actually tested environments, never every OS
-version or Linux distribution.
+Artifacts have no OS publisher signature or Apple notarization. SHA-256 checks
+integrity relative to a trusted checksum; starting with `v0.2.0`, official
+GitHub Release archives and `SHA256SUMS` carry GitHub Artifact Attestations
+(SLSA Build Provenance) verifiable via `gh attestation verify`. Clean release
+archives use stable names (`fluidise-clint-<version>-<target>.{tar.gz,zip}`),
+while local dirty rehearsals keep `-{sha12}-dirty` and remain blocked from
+publication. No Gatekeeper bypass or security-setting changes. Compatibility
+claims cover only actually tested environments, never every OS version or Linux
+distribution.
 
 No commit, push, PR, tag, release, R2 upload, registry publication, remote workflow
 dispatch, certificate/secret installation, repository-setting change or tap update
