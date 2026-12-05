@@ -651,6 +651,44 @@ fn strip_comments_footers_merges_reverts_and_raw_limits() {
 }
 
 #[test]
+fn strip_comments_skips_leading_horizontal_whitespace_lines() {
+    let strict = policy();
+    let stripped = strict.clone().with_strip_comments();
+
+    for msg in [
+        "\t \n# comment\nfeat(cli): add search\n",
+        "\t \nfeat: add search\n",
+        "   \r\n\t\r\n# comment\r\nfeat: add search\r\n",
+    ] {
+        let r = check_message(msg, &stripped);
+        assert_eq!(r.status, Status::Valid, "{msg:?}");
+        assert!(r.diagnostics.is_empty(), "{msg:?}");
+    }
+
+    // Strict mode (strip_comments = false) still rejects leading whitespace-only lines.
+    let r = check_message("\t \nfeat: x\n", &strict);
+    assert_eq!(r.status, Status::Invalid);
+    assert_eq!(r.diagnostics[0].code, "commit.header.invalid");
+    assert_eq!(r.diagnostics[0].span, Some(Span { start: 0, end: 2 }));
+
+    // Only ASCII spaces and tabs are treated as blank (matching git stripspace).
+    for non_horizontal in ["\x0b\nfeat: x\n", "\x0c\nfeat: x\n", "\u{00a0}\nfeat: x\n"] {
+        let r = check_message(non_horizontal, &stripped);
+        assert_eq!(r.status, Status::Invalid, "{non_horizontal:?}");
+        assert_eq!(r.diagnostics[0].code, "commit.header.invalid");
+    }
+
+    // Leading whitespace-only CRLF lines + comments before an ignored prefix.
+    let prefix_policy = prepare_policy(Some("[commit]\nversion=1\nignore-prefixes=['Bump ']\n"))
+        .unwrap()
+        .with_strip_comments();
+    let r = check_message("\t \r\n# comment\r\nBump x\r\n", &prefix_policy);
+    assert_eq!(r.status, Status::Ignored);
+    assert_eq!(r.reason, Some("prefix"));
+    assert!(r.diagnostics.is_empty());
+}
+
+#[test]
 fn ignore_prefixes_matching_case_sensitivity_utf8_precedence_and_strip_comments() {
     let p = prepare_policy(Some(
         "[commit]\nversion=1\nignore-prefixes=['Bump ', '🚀 release: ', 'Merge ', 'Revert ', 'fixup!', 'squash!', 'amend!']\n",
