@@ -24,13 +24,16 @@ REPO_ROOT="$PWD"
 
 RELEASE_LINTER="$REPO_ROOT/target/release/fluidise-clint"
 DEBUG_LINTER="$REPO_ROOT/target/debug/fluidise-clint"
+FALLBACK_LINTER=""
 
 # Prefer the newer compiled binary when both exist (release on ties), else build debug
 if [ -x "$RELEASE_LINTER" ] && [ -x "$DEBUG_LINTER" ]; then
     if [ "$DEBUG_LINTER" -nt "$RELEASE_LINTER" ]; then
         LINTER="$DEBUG_LINTER"
+        FALLBACK_LINTER="$RELEASE_LINTER"
     else
         LINTER="$RELEASE_LINTER"
+        FALLBACK_LINTER="$DEBUG_LINTER"
     fi
 elif [ -x "$RELEASE_LINTER" ]; then
     LINTER="$RELEASE_LINTER"
@@ -42,7 +45,13 @@ else
     LINTER="$DEBUG_LINTER"
 fi
 
-if ! "$LINTER" --file "$COMMIT_MSG_FILE" --defaults --strip-comments --human; then
+rc=0
+"$LINTER" --file "$COMMIT_MSG_FILE" --defaults --strip-comments --human || rc=$?
+if [ "$rc" -eq 2 ] && [ -n "$FALLBACK_LINTER" ]; then
+    rc=0
+    "$FALLBACK_LINTER" --file "$COMMIT_MSG_FILE" --defaults --strip-comments --human || rc=$?
+fi
+if [ "$rc" -ne 0 ]; then
     echo "" >&2
     echo "❌ Commit rejected by fluidise-clint." >&2
     echo "Please update your commit message to adhere to Conventional Commits." >&2

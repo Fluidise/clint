@@ -753,6 +753,42 @@ fn generated_hook_selects_binary_without_git_and_preserves_build_fallback() {
     assert_eq!(out.stdout, b"debug\n");
     assert_eq!(out.stderr, b"");
     assert!(!log.exists());
+    // Incompatible newer debug (exit 2, e.g. missing --strip-comments) falls back to working release.
+    hook_script(&debug.join("fluidise-clint"), "#!/bin/sh\nexit 2\n");
+    fs::File::options()
+        .write(true)
+        .open(debug.join("fluidise-clint"))
+        .unwrap()
+        .set_modified(new_time)
+        .unwrap();
+    let out = invoke();
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert_eq!(out.stdout, b"release\n");
+    assert_eq!(out.stderr, b"");
+    assert!(!log.exists());
+    // Incompatible newer release (exit 2) falls back to working debug.
+    hook_script(&release.join("fluidise-clint"), "#!/bin/sh\nexit 2\n");
+    hook_script(
+        &debug.join("fluidise-clint"),
+        "#!/bin/sh\nprintf 'debug\\n'\n",
+    );
+    fs::File::options()
+        .write(true)
+        .open(release.join("fluidise-clint"))
+        .unwrap()
+        .set_modified(new_time)
+        .unwrap();
+    fs::File::options()
+        .write(true)
+        .open(debug.join("fluidise-clint"))
+        .unwrap()
+        .set_modified(old_time)
+        .unwrap();
+    let out = invoke();
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert_eq!(out.stdout, b"debug\n");
+    assert_eq!(out.stderr, b"");
+    assert!(!log.exists());
     fs::remove_file(release.join("fluidise-clint")).unwrap();
     let out = invoke();
     assert_eq!(out.status.code(), Some(0), "{out:?}");
