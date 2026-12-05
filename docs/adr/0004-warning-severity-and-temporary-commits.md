@@ -49,7 +49,7 @@ max-title-length = 72
 "commit.temporary.not_allowed" = "off"
 ```
 
-* Seules les **règles de politique** sont réglables : `commit.type.not_allowed`, `commit.scope.not_allowed`, `commit.title.too_long`, `commit.temporary.not_allowed`, ainsi que les futures règles de style.
+* Seules les **règles de politique** sont réglables (13 codes) : `commit.type.not_allowed`, `commit.scope.not_allowed`, `commit.title.too_long`, `commit.temporary.not_allowed`, les 5 règles de style (`commit.description.case`, `commit.description.trailing_period`, `commit.title.too_short`, `commit.body.line_too_long`, `commit.body.too_short`, par défaut `"warning"`) et les 4 règles de gouvernance (`commit.footer.signed_off_by_missing`, `commit.ticket.missing`, `commit.title.forbidden_word`, `commit.scope.missing`, par défaut `"error"`).
 * Les **violations de la spécification Conventional Commits** (`commit.header.invalid`, `commit.type.case`, `commit.body.invalid`, `commit.footer.invalid`) restent toujours des erreurs : les affaiblir rendrait le message non analysable par les outils en aval (changelog, bump). Les cibler dans `[commit.severity]` est une erreur de configuration (exit 2).
 * Un code inconnu ou une valeur hors de l'énumération est une erreur de configuration.
 * `"off"` désactive la règle. Un réglage `"off"` pour une règle sans paramètre actif (ex. `title.too_long` sans `max-title-length`) n'a pas d'effet et n'est pas une erreur.
@@ -82,17 +82,20 @@ L'invariant « `valid` ⇒ `diagnostics` vide » disparaît : un consommateur qu
 
 ### 4.1 Pistes acceptées (règles purement textuelles, réglables via `[commit.severity]`)
 
-| Règle proposée | Présente dans | Sévérité par défaut une fois activée |
-| :--- | :--- | :---: |
-| Longueur max des lignes du corps et des footers (lignes contenant une URL exemptées) | `commitlint`, `gitlint`, `committed` | `warning` |
-| Trailer `Signed-off-by` obligatoire (DCO) | `commitlint`, `conform` | `error` |
-| Référence de ticket obligatoire (préfixes de clés littéraux, ex. `PROJ-`) | `conform`, `commitlint` | `error` |
-| Mots interdits dans le titre (`WIP`, `TODO`…) | `gitlint`, `committed` | `error` |
-| Scope obligatoire | `commitlint` | `error` |
-| Corps obligatoire / longueur min du corps | `gitlint`, `conform`, `commitlint` | `warning` |
-| Patterns d'ignore par **préfixe littéral** de titre (`ignore-prefixes`, sensible à la casse, ex. commits de bots Renovate, Dependabot) | `commitlint`, `gitlint` | — (`status: ignored`, `reason: "prefix"`) |
+| Règle implémentée | Clé `[commit]` | Code | Présente dans | Sévérité par défaut une fois activée |
+| :--- | :--- | :--- | :--- | :---: |
+| Casse de la description (`"lowercase"` \| `"any"`) | `subject-case` | `commit.description.case` | `commitlint`, `gitlint` | `warning` |
+| Interdiction du point final dans la description | `forbid-trailing-period` | `commit.description.trailing_period` | `commitlint`, `gitlint`, `committed` | `warning` |
+| Longueur min du titre (code points Unicode) | `min-title-length` | `commit.title.too_short` | `commitlint`, `gitlint` | `warning` |
+| Longueur max des lignes du corps et des footers (lignes `http://`/`https://` exemptées) | `max-body-line-length` | `commit.body.line_too_long` | `commitlint`, `gitlint`, `committed` | `warning` |
+| Corps obligatoire / longueur min du corps (hors footers ; `1` = non vide) | `min-body-length` | `commit.body.too_short` | `gitlint`, `conform`, `commitlint` | `warning` |
+| Trailer `Signed-off-by` obligatoire (DCO) | `require-signed-off-by` | `commit.footer.signed_off_by_missing` | `commitlint`, `conform` | `error` |
+| Référence de ticket obligatoire (`<PREFIX><1+ chiffres ASCII>`) | `require-ticket-prefixes` | `commit.ticket.missing` | `conform`, `commitlint` | `error` |
+| Mots interdits dans le titre (mot entier ASCII insensible à la casse) | `forbidden-title-words` | `commit.title.forbidden_word` | `gitlint`, `committed` | `error` |
+| Scope obligatoire | `require-scope` | `commit.scope.missing` | `commitlint` | `error` |
+| Patterns d'ignore par **préfixe littéral** de titre (sensible à la casse) | `ignore-prefixes` | — | `commitlint`, `gitlint` | — (`status: ignored`, `reason: "prefix"`) |
 
-Chaque règle est désactivée tant que sa clé n'est pas configurée, émet un code stable et un `span` précis, et respecte les bornes existantes (1 MiB en entrée, 256 KiB en sortie, 20 diagnostics). Les listes de motifs (`ignore-prefixes`, et les futures listes de mots ou de préfixes de tickets) sont bornées à **64 entrées uniques non vides d'au plus 128 octets chacune**, sans caractère de contrôle (`\n`, `\r`, etc.). Après le `strip-comments` optionnel, les exemptions sont évaluées dans l'ordre exact : `ignore-merges` / `ignore-reverts` → `ignore-prefixes` → commits temporaires (`fixup!`, `squash!`, `amend!`).
+Chaque règle est désactivée tant que sa clé n'est pas configurée, émet un code stable et un `span` précis, et respecte les bornes existantes (1 MiB en entrée, 256 KiB en sortie, 20 diagnostics). Les listes de motifs (`ignore-prefixes`, `require-ticket-prefixes`, `forbidden-title-words`) sont bornées à **64 entrées uniques non vides d'au plus 128 octets chacune**, sans caractère de contrôle (`\n`, `\r`, etc.). Après le `strip-comments` optionnel, les exemptions sont évaluées dans l'ordre exact : `ignore-merges` / `ignore-reverts` → `ignore-prefixes` → commits temporaires (`fixup!`, `squash!`, `amend!`).
 
 ### 4.2 Non-goals ajoutés
 

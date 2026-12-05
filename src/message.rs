@@ -1,6 +1,6 @@
 use crate::{
-    CheckResult, Diagnostic, Diagnostics, INPUT_LIMIT, Level, Policy, Source, Status, valid_scope,
-    valid_type,
+    CheckResult, Diagnostic, Diagnostics, INPUT_LIMIT, Level, Policy, Source, Status, SubjectCase,
+    valid_scope, valid_type,
 };
 
 /// Validate the exact UTF-8 text, preserving original byte positions.
@@ -76,17 +76,17 @@ pub fn check_message(text: &str, policy: &Policy) -> CheckResult {
         }
     } else {
         let parsed = header(title);
-        if let Some((kind, scope)) = parsed {
-            if !valid_type(kind) {
+        if let Some(hdr) = parsed {
+            if !valid_type(hdr.kind) {
                 ds.push(
                     Diagnostic::new(
                         "commit.type.case",
                         "Commit types must be lowercase ASCII.",
                         Source::Message,
                     )
-                    .at(title_start, title_start + kind.len()),
+                    .at(title_start, title_start + hdr.kind.len()),
                 );
-            } else if !policy.is_allowed_type(kind) {
+            } else if !policy.is_allowed_type(hdr.kind) {
                 ds.push_rule(
                     policy,
                     Diagnostic::new(
@@ -94,10 +94,10 @@ pub fn check_message(text: &str, policy: &Policy) -> CheckResult {
                         "Commit type is not allowed.",
                         Source::Message,
                     )
-                    .at(title_start, title_start + kind.len()),
+                    .at(title_start, title_start + hdr.kind.len()),
                 );
             }
-            if let (Some(scope), Some(allowed)) = (scope, &policy.allowed_scopes)
+            if let (Some(scope), Some(allowed)) = (hdr.scope, &policy.allowed_scopes)
                 && !allowed.iter().any(|s| s == scope)
             {
                 ds.push_rule(
@@ -108,10 +108,55 @@ pub fn check_message(text: &str, policy: &Policy) -> CheckResult {
                         Source::Message,
                     )
                     .at(
-                        title_start + kind.len() + 1,
-                        title_start + kind.len() + 1 + scope.len(),
+                        title_start + hdr.kind.len() + 1,
+                        title_start + hdr.kind.len() + 1 + scope.len(),
                     ),
                 );
+            }
+            if policy.require_scope && hdr.scope.is_none() {
+                let pos = title_start + hdr.kind.len();
+                ds.push_rule(
+                    policy,
+                    Diagnostic::new(
+                        "commit.scope.missing",
+                        "Commit scope is required.",
+                        Source::Message,
+                    )
+                    .at(pos, pos),
+                );
+            }
+            if policy.subject_case == SubjectCase::Lowercase {
+                let trimmed = hdr.description.trim_start();
+                if let Some(first) = trimmed.chars().next()
+                    && first.is_uppercase()
+                {
+                    let lead = hdr.description.len() - trimmed.len();
+                    let start = title_start + hdr.description_offset + lead;
+                    ds.push_rule(
+                        policy,
+                        Diagnostic::new(
+                            "commit.description.case",
+                            "Commit description must not start with an uppercase letter.",
+                            Source::Message,
+                        )
+                        .at(start, start + first.len_utf8()),
+                    );
+                }
+            }
+            if policy.forbid_trailing_period {
+                let trimmed = hdr.description.trim_end();
+                if trimmed.ends_with('.') {
+                    let dot_end = title_start + hdr.description_offset + trimmed.len();
+                    ds.push_rule(
+                        policy,
+                        Diagnostic::new(
+                            "commit.description.trailing_period",
+                            "Commit description must not end with a period.",
+                            Source::Message,
+                        )
+                        .at(dot_end - 1, dot_end),
+                    );
+                }
             }
         } else {
             ds.push(
@@ -124,10 +169,8 @@ pub fn check_message(text: &str, policy: &Policy) -> CheckResult {
             );
         }
     }
-    if policy
-        .max_title_length
-        .is_some_and(|max| title.chars().count() as u64 > max)
-    {
+    let title_chars = title.chars().count() as u64;
+    if policy.max_title_length.is_some_and(|max| title_chars > max) {
         ds.push_rule(
             policy,
             Diagnostic::new(
@@ -138,6 +181,23 @@ pub fn check_message(text: &str, policy: &Policy) -> CheckResult {
             .at(title_start, title_start + title.len()),
         );
     }
+    if policy.min_title_length.is_some_and(|min| title_chars < min) {
+        ds.push_rule(
+            policy,
+            Diagnostic::new(
+                "commit.title.too_short",
+                "Commit title is shorter than the configured minimum length.",
+                Source::Message,
+            )
+            .at(title_start, title_start + title.len()),
+        );
+    }
+    if !policy.forbidden_title_words.is_empty() {
+        check_forbidden_words(title, title_start, policy, &mut ds);
+    }
+    let mut has_ticket = !policy.require_ticket_prefixes.is_empty()
+        && line_has_ticket(title, &policy.require_ticket_prefixes);
+    let mut has_signed_off_by = false;
     if let Some((s, i)) = lines.next().filter(|(s, _)| !s.is_empty()) {
         ds.push(
             Diagnostic::new(
@@ -147,30 +207,55 @@ pub fn check_message(text: &str, policy: &Policy) -> CheckResult {
             )
             .at(i, i + s.len()),
         );
+        if !policy.require_ticket_prefixes.is_empty() && !has_ticket {
+            has_ticket = line_has_ticket(s, &policy.require_ticket_prefixes)
+                || lines.any(|(line, _)| line_has_ticket(line, &policy.require_ticket_prefixes));
+        }
     } else {
         let mut in_footers = false;
-        let mut current: Option<(usize, usize, bool)> = None;
+        let mut current: Option<(usize, usize, bool, bool)> = None;
         let mut previous_empty = true;
+        let mut body_counter = BodyCounter::default();
         for (line, start) in lines {
             if ds.full() {
                 break;
             }
+            if !policy.require_ticket_prefixes.is_empty()
+                && !has_ticket
+                && line_has_ticket(line, &policy.require_ticket_prefixes)
+            {
+                has_ticket = true;
+            }
+            if policy.max_body_line_length.is_some_and(|max| {
+                !line.contains("http://")
+                    && !line.contains("https://")
+                    && line.chars().count() as u64 > max
+            }) {
+                ds.push_rule(
+                    policy,
+                    Diagnostic::new(
+                        "commit.body.line_too_long",
+                        "Body line exceeds the configured length.",
+                        Source::Message,
+                    )
+                    .at(start, start + line.len()),
+                );
+            }
             let eligible = in_footers || previous_empty;
             previous_empty = line.is_empty();
-            if let Some(value) = eligible.then(|| footer(line)).flatten() {
-                if let Some((a, b, nonblank)) = current.take()
-                    && !nonblank
-                {
-                    ds.push(
-                        Diagnostic::new(
-                            "commit.footer.invalid",
-                            "Footer value must not be blank.",
-                            Source::Message,
-                        )
-                        .at(a, b),
-                    );
-                    if ds.full() {
-                        break;
+            if let Some((token, is_colon, value)) = eligible.then(|| footer(line)).flatten() {
+                if let Some((a, b, nonblank, is_dco)) = current.take() {
+                    if !nonblank {
+                        ds.push(
+                            Diagnostic::new(
+                                "commit.footer.invalid",
+                                "Footer value must not be blank.",
+                                Source::Message,
+                            )
+                            .at(a, b),
+                        );
+                    } else if is_dco {
+                        has_signed_off_by = true;
                     }
                 }
                 in_footers = true;
@@ -178,24 +263,68 @@ pub fn check_message(text: &str, policy: &Policy) -> CheckResult {
                     start,
                     start + line.len(),
                     value.chars().any(|c| !c.is_whitespace()),
+                    is_colon && token == "Signed-off-by",
                 ));
-            } else if let Some((_, end, nonblank)) = current.as_mut() {
+            } else if let Some((_, end, nonblank, _)) = current.as_mut() {
                 *end = start + line.len();
                 *nonblank |= line.chars().any(|c| !c.is_whitespace());
+            } else if policy.min_body_length.is_some() {
+                body_counter.push_line(line, start);
             }
         }
-        if !ds.full()
-            && let Some((a, b, false)) = current
+        if let Some((a, b, nonblank, is_dco)) = current {
+            if !nonblank {
+                ds.push(
+                    Diagnostic::new(
+                        "commit.footer.invalid",
+                        "Footer value must not be blank.",
+                        Source::Message,
+                    )
+                    .at(a, b),
+                );
+            } else if is_dco {
+                has_signed_off_by = true;
+            }
+        }
+        if policy
+            .min_body_length
+            .is_some_and(|min| body_counter.chars < min)
         {
-            ds.push(
+            let (span_start, span_end) = body_counter
+                .span
+                .unwrap_or((title_start, title_start + title.len()));
+            ds.push_rule(
+                policy,
                 Diagnostic::new(
-                    "commit.footer.invalid",
-                    "Footer value must not be blank.",
+                    "commit.body.too_short",
+                    "Commit body is shorter than the configured minimum length.",
                     Source::Message,
                 )
-                .at(a, b),
+                .at(span_start, span_end),
             );
         }
+    }
+    if policy.require_signed_off_by && !has_signed_off_by {
+        ds.push_rule(
+            policy,
+            Diagnostic::new(
+                "commit.footer.signed_off_by_missing",
+                "Commit must include a Signed-off-by footer.",
+                Source::Message,
+            )
+            .at(title_start, title_start + title.len()),
+        );
+    }
+    if !policy.require_ticket_prefixes.is_empty() && !has_ticket {
+        ds.push_rule(
+            policy,
+            Diagnostic::new(
+                "commit.ticket.missing",
+                "Commit must reference a ticket matching a configured prefix.",
+                Source::Message,
+            )
+            .at(title_start, title_start + title.len()),
+        );
     }
     ds.result(Status::Valid, Status::Invalid, summary())
 }
@@ -296,7 +425,95 @@ impl<'a> Iterator for Lines<'a> {
         None
     }
 }
-fn header(title: &str) -> Option<(&str, Option<&str>)> {
+struct Header<'a> {
+    kind: &'a str,
+    scope: Option<&'a str>,
+    description: &'a str,
+    description_offset: usize,
+}
+
+#[derive(Default)]
+struct BodyCounter {
+    started: bool,
+    chars: u64,
+    pending_ws: u64,
+    span: Option<(usize, usize)>,
+}
+
+impl BodyCounter {
+    fn push_line(&mut self, line: &str, start: usize) {
+        if self.started {
+            self.pending_ws += 1;
+        }
+        for (idx, ch) in line.char_indices() {
+            if !ch.is_whitespace() {
+                if self.started {
+                    self.chars += self.pending_ws;
+                    self.pending_ws = 0;
+                    if let Some((_, end)) = self.span.as_mut() {
+                        *end = start + idx + ch.len_utf8();
+                    }
+                } else {
+                    self.started = true;
+                    self.span = Some((start + idx, start + idx + ch.len_utf8()));
+                }
+                self.chars += 1;
+            } else if self.started {
+                self.pending_ws += 1;
+            }
+        }
+    }
+}
+
+fn line_has_ticket(line: &str, prefixes: &[String]) -> bool {
+    let lbytes = line.as_bytes();
+    prefixes.iter().any(|prefix| {
+        let pbytes = prefix.as_bytes();
+        if pbytes.len() >= lbytes.len() {
+            return false;
+        }
+        (0..(lbytes.len() - pbytes.len())).any(|i| {
+            (i == 0 || !lbytes[i - 1].is_ascii_alphanumeric())
+                && lbytes[i..i + pbytes.len()] == *pbytes
+                && lbytes[i + pbytes.len()].is_ascii_digit()
+        })
+    })
+}
+
+fn check_forbidden_words(title: &str, title_start: usize, policy: &Policy, ds: &mut Diagnostics) {
+    let bytes = title.as_bytes();
+    for word in &policy.forbidden_title_words {
+        let wbytes = word.as_bytes();
+        let wlen = wbytes.len();
+        if wlen == 0 || wlen > bytes.len() {
+            continue;
+        }
+        let mut i = 0;
+        while i + wlen <= bytes.len() {
+            if ds.full() {
+                return;
+            }
+            let before_ok = i == 0 || !bytes[i - 1].is_ascii_alphanumeric();
+            let after_ok = i + wlen == bytes.len() || !bytes[i + wlen].is_ascii_alphanumeric();
+            if before_ok && after_ok && bytes[i..i + wlen].eq_ignore_ascii_case(wbytes) {
+                ds.push_rule(
+                    policy,
+                    Diagnostic::new(
+                        "commit.title.forbidden_word",
+                        "Commit title contains a forbidden word.",
+                        Source::Message,
+                    )
+                    .at(title_start + i, title_start + i + wlen),
+                );
+                i += wlen;
+            } else {
+                i += 1;
+            }
+        }
+    }
+}
+
+fn header(title: &str) -> Option<Header<'_>> {
     if !title.contains(": ") {
         return None;
     }
@@ -320,24 +537,35 @@ fn header(title: &str) -> Option<(&str, Option<&str>)> {
     };
     let rest = rest.strip_prefix('!').unwrap_or(rest);
     let description = rest.strip_prefix(": ")?;
+    let description_offset = title.len() - description.len();
     description
         .chars()
         .any(|c| !c.is_whitespace())
-        .then_some((kind, scope))
+        .then_some(Header {
+            kind,
+            scope,
+            description,
+            description_offset,
+        })
 }
-fn footer(line: &str) -> Option<&str> {
-    for marker in ["BREAKING CHANGE: ", "BREAKING-CHANGE: "] {
+fn footer(line: &str) -> Option<(&str, bool, &str)> {
+    for (token, marker) in [
+        ("BREAKING CHANGE", "BREAKING CHANGE: "),
+        ("BREAKING-CHANGE", "BREAKING-CHANGE: "),
+    ] {
         if let Some(value) = line.strip_prefix(marker) {
-            return Some(value);
+            return Some((token, true, value));
         }
     }
     let end = line
         .bytes()
         .position(|b| !b.is_ascii_alphanumeric() && b != b'-')?;
     let (token, rest) = line.split_at(end);
-    let value = rest
-        .strip_prefix(": ")
-        .or_else(|| rest.strip_prefix(" #"))?;
+    let (is_colon, value) = if let Some(v) = rest.strip_prefix(": ") {
+        (true, v)
+    } else {
+        (false, rest.strip_prefix(" #")?)
+    };
     // Reserved rupture tokens only accept the colon separator.
     if token == "BREAKING-CHANGE" || token == "BREAKING CHANGE" {
         return None;
@@ -345,7 +573,7 @@ fn footer(line: &str) -> Option<&str> {
     token
         .split('-')
         .all(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric()))
-        .then_some(value)
+        .then_some((token, is_colon, value))
 }
 fn ignored<'a>(
     title: &str,

@@ -1,6 +1,6 @@
 use crate::{
     AllowedTypes, CheckResult, ConfigurationSummary, Diagnostic, Diagnostics, Field, INPUT_LIMIT,
-    Level, Policy, Source, Status, TUNABLE_CODES, valid_scope, valid_type,
+    Level, Policy, Source, Status, SubjectCase, TUNABLE_RULES, valid_scope, valid_type,
 };
 use std::collections::HashSet;
 use toml::de::{DeTable, DeValue};
@@ -67,6 +67,13 @@ fn parse_pattern_list(
     values
 }
 
+fn parse_positive_int(value: &DeValue<'_>) -> Option<u64> {
+    value
+        .as_integer()
+        .and_then(|i| u64::from_str_radix(i.as_str().trim_start_matches('+'), i.radix()).ok())
+        .filter(|n| *n > 0 && i64::try_from(*n).is_ok())
+}
+
 /// Prepare rules from TOML in memory, or defaults. Never reads files.
 ///
 /// # Errors
@@ -79,11 +86,20 @@ pub fn prepare_policy(input: Option<&str>) -> Result<Policy, CheckResult> {
         allowed_types: AllowedTypes::Default,
         allowed_scopes: None,
         max_title_length: None,
+        min_title_length: None,
+        max_body_line_length: None,
+        min_body_length: None,
+        subject_case: SubjectCase::Any,
+        forbid_trailing_period: false,
+        require_signed_off_by: false,
+        require_ticket_prefixes: Vec::new(),
+        forbidden_title_words: Vec::new(),
+        require_scope: false,
         ignore_merges: true,
         ignore_reverts: true,
         ignore_prefixes: Vec::new(),
         strip_comments: false,
-        levels: [Level::Error; TUNABLE_CODES.len()],
+        levels: std::array::from_fn(|i| TUNABLE_RULES[i].1),
         summary: ConfigurationSummary {
             source: if input.is_some() { "file" } else { "defaults" },
             used_sections: vec![],
@@ -176,6 +192,7 @@ pub fn prepare_policy(input: Option<&str>) -> Result<Policy, CheckResult> {
         ds.push(d);
         return Err(ds.result(Status::Valid, Status::Error, Some(p.summary)));
     }
+    let mut min_title_span = None;
     for (key, value) in section {
         if ds.full() {
             break;
@@ -238,28 +255,60 @@ pub fn prepare_policy(input: Option<&str>) -> Result<Policy, CheckResult> {
                     p.allowed_scopes = Some(values);
                 }
             }
-            "max-title-length" => {
-                let n = v
-                    .as_integer()
-                    .and_then(|i| {
-                        u64::from_str_radix(i.as_str().trim_start_matches('+'), i.radix()).ok()
-                    })
-                    .filter(|n| *n > 0 && i64::try_from(*n).is_ok());
-                if let Some(n) = n {
-                    p.max_title_length = Some(n);
+            "max-title-length"
+            | "min-title-length"
+            | "max-body-line-length"
+            | "min-body-length" => {
+                if let Some(n) = parse_positive_int(v) {
+                    match name {
+                        "max-title-length" => p.max_title_length = Some(n),
+                        "min-title-length" => {
+                            p.min_title_length = Some(n);
+                            min_title_span = Some(span);
+                        }
+                        "max-body-line-length" => p.max_body_line_length = Some(n),
+                        _ => p.min_body_length = Some(n),
+                    }
                 } else {
                     ds.push(bad());
                 }
             }
+            "subject-case" => match v.as_str() {
+                Some("any") => p.subject_case = SubjectCase::Any,
+                Some("lowercase") => p.subject_case = SubjectCase::Lowercase,
+                _ => ds.push(
+                    Diagnostic::new(
+                        "config.value.invalid",
+                        "Expected \"lowercase\" or \"any\".",
+                        Source::Configuration,
+                    )
+                    .field(name, None)
+                    .at(span.start, span.end),
+                ),
+            },
             "ignore-prefixes" => {
                 p.ignore_prefixes = parse_pattern_list(name, value, &mut ds);
             }
-            "ignore-merges" | "ignore-reverts" | "strip-comments" => {
+            "require-ticket-prefixes" => {
+                p.require_ticket_prefixes = parse_pattern_list(name, value, &mut ds);
+            }
+            "forbidden-title-words" => {
+                p.forbidden_title_words = parse_pattern_list(name, value, &mut ds);
+            }
+            "ignore-merges"
+            | "ignore-reverts"
+            | "strip-comments"
+            | "forbid-trailing-period"
+            | "require-signed-off-by"
+            | "require-scope" => {
                 if let Some(b) = v.as_bool() {
                     match name {
                         "ignore-merges" => p.ignore_merges = b,
                         "ignore-reverts" => p.ignore_reverts = b,
-                        _ => p.strip_comments = b,
+                        "strip-comments" => p.strip_comments = b,
+                        "forbid-trailing-period" => p.forbid_trailing_period = b,
+                        "require-signed-off-by" => p.require_signed_off_by = b,
+                        _ => p.require_scope = b,
                     }
                 } else {
                     ds.push(bad());
@@ -280,7 +329,7 @@ pub fn prepare_policy(input: Option<&str>) -> Result<Policy, CheckResult> {
                         Field::Key("severity".into()),
                         Field::Key(code.into()),
                     ]);
-                    let Some(index) = TUNABLE_CODES.iter().position(|c| *c == code) else {
+                    let Some(index) = TUNABLE_RULES.iter().position(|(c, _)| *c == code) else {
                         let s = rule.span();
                         let mut d = Diagnostic::new(
                             "config.key.unknown",
@@ -323,6 +372,21 @@ pub fn prepare_policy(input: Option<&str>) -> Result<Policy, CheckResult> {
                 );
             }
         }
+    }
+    if let (Some(min), Some(max)) = (p.min_title_length, p.max_title_length)
+        && min > max
+        && !ds.full()
+    {
+        let mut d = Diagnostic::new(
+            "config.value.invalid",
+            "min-title-length must not exceed max-title-length.",
+            Source::Configuration,
+        )
+        .field("min-title-length", None);
+        if let Some(span) = min_title_span {
+            d = d.at(span.start, span.end);
+        }
+        ds.push(d);
     }
     if ds.items.is_empty() {
         Ok(p)
