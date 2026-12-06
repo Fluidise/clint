@@ -10,7 +10,7 @@ packaging==26.4
 prompt-toolkit==3.0.53
 pyyaml==6.0.4
 questionary==2.1.1
-termcolor==3.3.0
+termcolor==3.4.0
 tomlkit==0.15.3
 wcwidth==0.9.6
 wrapt==2.5.2
