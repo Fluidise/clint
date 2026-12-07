@@ -13,7 +13,7 @@ include = ["/src/", "/tests/*.rs", "/tests/catalogue.json", "/scripts/install-ho
 [dependencies]
 lexopt = "=0.3.2"
 toml = { version = "=1.2.3", default-features = false, features = ["std", "parse"] }
-serde_json = { version = "=1.0.154", default-features = false, features = ["std"] }
+serde_json = { version = "=1.0.157", default-features = false, features = ["std"] }
 
 [lints.rust]
 unsafe_code = "forbid"
