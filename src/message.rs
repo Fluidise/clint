@@ -347,6 +347,10 @@ pub fn check_message(text: &str, policy: &Policy) -> CheckResult {
 
 const SCISSORS_LINE: &str = "# ------------------------ >8 ------------------------";
 
+fn is_horizontal_blank(line: &str) -> bool {
+    line.bytes().all(|b| matches!(b, b' ' | b'\t'))
+}
+
 #[derive(Clone)]
 struct Lines<'a> {
     rest: &'a str,
@@ -398,7 +402,7 @@ impl<'a> Lines<'a> {
             if line == SCISSORS_LINE {
                 return None;
             }
-            if line.starts_with('#') || line.is_empty() {
+            if line.starts_with('#') || is_horizontal_blank(line) {
                 continue;
             }
             return Some(start);
@@ -422,7 +426,9 @@ impl<'a> Iterator for Lines<'a> {
             if line.starts_with('#') {
                 continue;
             }
-            if !self.started && line.trim_matches([' ', '\t']).is_empty() {
+            // Expose blank lines as empty without changing original byte offsets.
+            let line = if is_horizontal_blank(line) { "" } else { line };
+            if !self.started && line.is_empty() {
                 continue;
             }
             if line.is_empty() && start >= self.next_content_at {

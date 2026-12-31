@@ -137,7 +137,7 @@ fluidise-clint (--file <path> | --stdin) (--config <path> | --defaults) [--strip
 | `--file <path>` | Read the commit message from a regular file. Path `-` is treated as a literal file named `-`. Paths beginning with `-` require `--file=--name` or `--file ./--name`. |
 | `--config <path>` | Read only the specified configuration file; no Git discovery. |
 | `--defaults` | Use built-in rules without a configuration file or Git discovery. |
-| `--strip-comments` | Strip Git `#` comment lines, leading blank lines, and content from Git's exact scissors line (`# ------------------------ >8 ------------------------`) onward in memory before validation. Combines by logical OR with `[commit] strip-comments`. |
+| `--strip-comments` | Treat lines containing only ASCII spaces or tabs as blank. Strip Git `#` comment lines, leading and trailing blank lines, and content from Git's exact scissors line (`# ------------------------ >8 ------------------------`) onward in memory before validation. Combines by logical OR with `[commit] strip-comments`. |
 | `--human` | Opt-in plain English text output (status on `stdout`, diagnostics on `stderr`). Argument errors still return JSON. |
 | `--help` | Print help information and exit. Must be used alone. |
 | `--version` | Print version information and exit. Must be used alone. |
@@ -293,7 +293,7 @@ strip-comments = false
 - `ignore-merges` *(boolean, optional, default: `true`)*: Ignores exact standard Git merge commit messages.
 - `ignore-reverts` *(boolean, optional, default: `true`)*: Ignores exact standard Git revert commit messages.
 - `ignore-prefixes` *(array of strings, optional)*: Exact, case-sensitive literal title prefixes to ignore (`status: "ignored"`, `"reason": "prefix"`, exit `0`). Non-empty array of at most 64 unique, non-empty strings up to 128 bytes each, with no control characters (including `\n` and `\r`). Exemptions are evaluated after optional `strip-comments` in the order: `ignore-merges` / `ignore-reverts` → `ignore-prefixes` → temporary commits (`fixup!`, `squash!`, `amend!`).
-- `strip-comments` *(boolean, optional, default: `false`)*: Ignores `#` lines at column 0, drops leading blank lines before the first kept line (matching `git stripspace --strip-comments`), and truncates from Git's exact scissors line (`# ------------------------ >8 ------------------------`) onward. Diagnostic spans remain byte offsets in the original raw input. Raw input limits, UTF-8, and NUL/bare-CR checks still run before stripping.
+- `strip-comments` *(boolean, optional, default: `false`)*: Ignores `#` lines at column 0, treats lines containing only ASCII spaces or tabs as blank (matching `git stripspace --strip-comments`), drops leading and trailing blank lines, and truncates from Git's exact scissors line (`# ------------------------ >8 ------------------------`) onward. Diagnostic spans remain byte offsets in the original raw input. Raw input limits, UTF-8, and NUL/bare-CR checks still run before stripping.
 
 #### Optional Textual Policy Rules
 

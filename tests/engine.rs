@@ -603,7 +603,27 @@ fn strip_comments_footers_merges_reverts_and_raw_limits() {
     assert_eq!(r.diagnostics.len(), 1);
     assert_eq!(r.diagnostics[0].code, "commit.footer.invalid");
     let span = r.diagnostics[0].span.as_ref().unwrap();
-    assert_eq!(&blank_cont[span.start..span.end], "Refs #\n# comment\n   ");
+    // Trailing spaces and comments drop out of the invalid footer's span.
+    assert_eq!(&blank_cont[span.start..span.end], "Refs #");
+
+    // A non-ASCII blank continuation still spans the skipped comment.
+    let nbsp_cont = "feat: a\n\nRefs #\n# comment\n\u{00a0}\n# tail\n";
+    let r = check_message(nbsp_cont, &p);
+    assert_eq!(r.status, Status::Invalid);
+    assert_eq!(r.diagnostics.len(), 1);
+    assert_eq!(r.diagnostics[0].code, "commit.footer.invalid");
+    let span = r.diagnostics[0].span.as_ref().unwrap();
+    assert_eq!(
+        &nbsp_cont[span.start..span.end],
+        "Refs #\n# comment\n\u{00a0}"
+    );
+
+    // Lookahead past an empty line must skip whitespace up to the scissors.
+    let cut = "feat: a\n\nRefs #\n\n# comment\n \t\n# ------------------------ >8 ------------------------\ncontinued\n";
+    let r = check_message(cut, &p);
+    assert_eq!(r.diagnostics[0].code, "commit.footer.invalid");
+    let span = r.diagnostics[0].span.as_ref().unwrap();
+    assert_eq!(&cut[span.start..span.end], "Refs #");
 
     let trailing_comment = "feat: a\n\nRefs #\n\n# comment\n";
     let r = check_message(trailing_comment, &p);
@@ -686,6 +706,73 @@ fn strip_comments_skips_leading_horizontal_whitespace_lines() {
     assert_eq!(r.status, Status::Ignored);
     assert_eq!(r.reason, Some("prefix"));
     assert!(r.diagnostics.is_empty());
+}
+
+#[test]
+fn strip_comments_treats_horizontal_whitespace_as_empty_after_title() {
+    let strict = policy();
+    let stripped = strict.clone().with_strip_comments();
+    for msg in [
+        "feat: a\n   \nbody\n",
+        "feat: a\r\n\t \r\nbody\r\n",
+        "feat: a\n   \n# comment\n",
+        "feat: a\n\t",
+    ] {
+        let r = check_message(msg, &strict);
+        assert_eq!(r.diagnostics[0].code, "commit.body.invalid", "{msg:?}");
+        let r = check_message(msg, &stripped);
+        assert_eq!(r.status, Status::Valid, "{msg:?}");
+        assert!(r.diagnostics.is_empty(), "{msg:?}");
+    }
+
+    for content in ["\x0b", "\x0c", "\u{00a0}", "\t # indented"] {
+        let msg = format!("feat: a\n{content}\nbody\n");
+        let r = check_message(&msg, &stripped);
+        assert_eq!(r.diagnostics[0].code, "commit.body.invalid");
+        let span = r.diagnostics[0].span.as_ref().unwrap();
+        assert_eq!(&msg[span.start..span.end], content);
+    }
+}
+
+#[test]
+fn strip_comments_blank_lines_preserve_footer_boundaries_and_byte_offsets() {
+    let signed = prepare_policy(Some(
+        "[commit]\nversion=1\nstrip-comments=true\nrequire-signed-off-by=true",
+    ))
+    .unwrap();
+    for msg in [
+        "feat: a\n\n# comment\n   \nSigned-off-by: Alice <a@b.com>\nJIRA-1\n",
+        "feat: a\n\n   \nSigned-off-by: Alice <a@b.com>\n",
+    ] {
+        let r = check_message(msg, &signed);
+        assert_eq!(r.status, Status::Valid, "{msg:?}");
+        assert!(r.diagnostics.is_empty(), "{msg:?}");
+    }
+
+    let limited = prepare_policy(Some(
+        "[commit]\nversion=1\nstrip-comments=true\nmax-body-line-length=2",
+    ))
+    .unwrap();
+    let r = check_message("feat: a\n\n# comment\n   \n", &limited);
+    assert_eq!(r.status, Status::Valid);
+    assert!(r.diagnostics.is_empty());
+
+    // Only the real footer exceeds the limit, at its original byte offset.
+    let both = prepare_policy(Some(
+        "[commit]\nversion=1\nstrip-comments=true\nmax-body-line-length=2\nrequire-signed-off-by=true",
+    ))
+    .unwrap();
+    for msg in [
+        "feat: a\n\n# comment\n   \nSigned-off-by: Alice <a@b.com>\n",
+        "feat: é\r\n\r\n# comment\r\n \t \r\nSigned-off-by: Alice <a@b.com>\r\n",
+    ] {
+        let r = check_message(msg, &both);
+        assert_eq!(r.status, Status::Valid, "{msg:?}");
+        assert_eq!(r.diagnostics.len(), 1);
+        assert_eq!(r.diagnostics[0].code, "commit.body.line_too_long");
+        let span = r.diagnostics[0].span.as_ref().unwrap();
+        assert_eq!(&msg[span.start..span.end], "Signed-off-by: Alice <a@b.com>");
+    }
 }
 
 #[test]
