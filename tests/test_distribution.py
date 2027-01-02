@@ -152,6 +152,31 @@ class ArchiveTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 distribution.read_archive(path)
 
+    def test_rejects_file_directory_and_case_ancestor_collisions(self):
+        cases = (
+            ("root/THIRD-PARTY/x", "root/THIRD-PARTY/x/y"),
+            ("root/THIRD-PARTY/dir/a", "root/THIRD-PARTY/DIR/b"),
+        )
+        for archive_type in ("tar.gz", "zip"):
+            for index, names in enumerate(cases):
+                path = self.base / f"collision-{archive_type}-{index}.{archive_type}"
+                if archive_type == "zip":
+                    with zipfile.ZipFile(path, "w") as archive:
+                        for name in names:
+                            info = zipfile.ZipInfo(name)
+                            info.create_system = 3
+                            info.external_attr = (stat.S_IFREG | 0o644) << 16
+                            archive.writestr(info, b"x")
+                else:
+                    with tarfile.open(path, "w:gz") as archive:
+                        for name in names:
+                            info = tarfile.TarInfo(name)
+                            info.size = 1
+                            archive.addfile(info, io.BytesIO(b"x"))
+                with self.subTest(archive=archive_type, names=names):
+                    with self.assertRaisesRegex(ValueError, "unsafe archive entry"):
+                        distribution.read_archive(path)
+
     def test_expansion_limit(self):
         archive, _, _ = self.archive()
         with patch.object(distribution, "MAX_ARCHIVE_BYTES", 1):

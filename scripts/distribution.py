@@ -225,7 +225,8 @@ def write_archive(path, root_name, files, binary_name):
 def read_archive(path):
     """Validate the complete inventory before callers write any extracted file."""
     entries = {}
-    folded = set()
+    folded = {}
+    directories = {}
     total = 0
 
     def add(name, size, ordinary, read):
@@ -236,11 +237,21 @@ def read_archive(path):
                 or name != "/".join(parts) or name.startswith("/")
                 or name.casefold() in folded):
             raise ValueError(f"unsafe archive entry: {name}")
+        key = name.casefold()
+        for index in range(1, len(parts)):
+            directory = "/".join(parts[:index])
+            directory_key = directory.casefold()
+            if directory_key in folded or (directory_key in directories
+                                           and directories[directory_key] != directory):
+                raise ValueError(f"unsafe archive entry: {name}")
+            directories[directory_key] = directory
+        if any(existing.startswith(key + "/") for existing in folded):
+            raise ValueError(f"unsafe archive entry: {name}")
         total += size
         if size < 0 or total > MAX_ARCHIVE_BYTES or len(entries) >= 4096:
             raise ValueError("archive exceeds rehearsal limits")
         entries[name] = read()
-        folded.add(name.casefold())
+        folded[key] = name
 
     if path.name.endswith(".zip"):
         with zipfile.ZipFile(path) as archive:
